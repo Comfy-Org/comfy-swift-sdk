@@ -8,7 +8,7 @@
 //    1. `RouterErrorType`'s wire vocabulary — every value the vendored spec
 //       (`spec/router-openapi.yaml`) declares round-trips, an undeclared value
 //       degrades to `.unknown` instead of failing, and `known` is the spec's
-//       eighteen values in the spec's declaration order.
+//       twenty-five values in the spec's declaration order.
 //    2. `RouterErrorMapping.routerError(status:headers:body:idempotencyKey:)` —
 //       the pure classification of one HTTP response into a `RouterError`:
 //       header-over-body-over-status precedence, the `422` `detail[]` parse,
@@ -28,8 +28,8 @@ import Foundation
 @Suite("RouterError — wire vocabulary and response classification")
 struct RouterErrorMappingTests {
 
-    /// The spec's eighteen buckets in declaration order — the six request-tier
-    /// values first, then the twelve transport-tier ones. Written out literally
+    /// The spec's twenty-five buckets in declaration order, which interleaves the
+    /// request and transport tiers. Written out literally
     /// rather than derived from `RouterErrorType.known` so this file is an
     /// independent statement of the contract; deriving it would make the order
     /// assertion below tautological.
@@ -39,6 +39,8 @@ struct RouterErrorMappingTests {
         "provider_error",
         "provider_timeout",
         "insufficient_credits",
+        "budget_exceeded",
+        "budget_check_unavailable",
         "model_not_found",
         "unauthorized",
         "forbidden",
@@ -51,7 +53,12 @@ struct RouterErrorMappingTests {
         "rate_limited",
         "cancelled",
         "queue_timeout",
-        "request_not_found"
+        "request_not_found",
+        "queue_backlog_full",
+        "result_expired",
+        "byok_credential_rejected",
+        "no_output",
+        "persist_outputs_forbidden"
     ]
 
     private static func makeError(
@@ -85,7 +92,7 @@ struct RouterErrorMappingTests {
     }
 
     @Test func known_is_the_spec_set_in_spec_order() {
-        #expect(RouterErrorType.known.count == 18)
+        #expect(RouterErrorType.known.count == 25)
         #expect(RouterErrorType.known.map(\.rawValue) == Self.specOrder)
     }
 
@@ -95,10 +102,12 @@ struct RouterErrorMappingTests {
     @Test func named_cases_all_have_a_wire_row() {
         let named: [RouterErrorType] = [
             .invalidInput, .contentPolicyViolation, .providerError, .providerTimeout,
-            .insufficientCredits, .modelNotFound, .unauthorized, .forbidden,
+            .insufficientCredits, .budgetExceeded, .budgetCheckUnavailable,
+            .modelNotFound, .unauthorized, .forbidden,
             .concurrencyLimitExceeded, .clientDisconnected, .internalError,
             .deadlineExceeded, .notEnabled, .serviceUnavailable, .rateLimited,
-            .cancelled, .queueTimeout, .requestNotFound
+            .cancelled, .queueTimeout, .requestNotFound, .queueBacklogFull,
+            .resultExpired, .byokCredentialRejected, .noOutput, .persistOutputsForbidden
         ]
         #expect(named == RouterErrorType.known)
         for bucket in named {

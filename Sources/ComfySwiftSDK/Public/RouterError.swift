@@ -7,10 +7,11 @@ import Foundation
 /// body — which is the only way to classify the `422`, whose FastAPI-shaped
 /// body carries no `error_type` field of its own.
 ///
-/// The set is closed at eighteen values in the vendored contract
+/// The set is closed at twenty-five values in the vendored contract
 /// (`spec/router-openapi.yaml`, `components.schemas.RouterErrorType`), and
-/// ``known`` lists them in the spec's declaration order: the six request-tier
-/// buckets first, then the twelve transport-tier ones. The spec may add a bucket
+/// ``known`` lists them in the spec's declaration order, which interleaves the
+/// ten request-tier and fifteen transport-tier buckets. The cases below are
+/// grouped by tier instead; only ``known`` carries the spec's order. The spec may add a bucket
 /// on its own release cycle, so a value this SDK version does not recognise
 /// decodes as ``unknown(_:)`` rather than failing — treat it like
 /// ``internalError``, which is what the contract itself prescribes.
@@ -42,9 +43,29 @@ public enum RouterErrorType: Sendable, Equatable, Hashable {
     /// The calling workspace does not have enough credits to run the model.
     case insufficientCredits
 
+    /// A hard spend cap has been reached. Sent with `402`, which it shares with
+    /// ``insufficientCredits``.
+    case budgetExceeded
+
     /// The `{provider}/{model}` ID names no model Router can run. `detail` carries up to
     /// three suggestions drawn from the models the caller is entitled to see.
     case modelNotFound
+
+    /// The provider rejected the caller's own provider key supplied for this call. Sent with
+    /// `401`; re-sending the same key is refused the same way. This names the caller's
+    /// provider key, not their Comfy credential (``unauthorized``, ``forbidden``), and not a
+    /// provider outage (``providerError``).
+    case byokCredentialRejected
+
+    /// The model finished without producing the output it was asked for and named no content
+    /// policy for it. Sent with `502` and retryable; `detail` says whether a retry with the
+    /// *same* `Idempotency-Key` runs it again — otherwise retry with a new key.
+    case noOutput
+
+    /// A queued submit asked for `persist_outputs` from a workspace with zero data retention
+    /// enabled, which can never use the option. Sent with `403`; nothing was queued or
+    /// charged. Submit again without `persist_outputs`.
+    case persistOutputsForbidden
 
     // MARK: Transport tier
 
@@ -80,6 +101,10 @@ public enum RouterErrorType: Sendable, Equatable, Hashable {
     /// nothing wrong. It is the one retryable bucket whose condition clears on its own.
     case serviceUnavailable
 
+    /// A hard spend cap could not be checked. Sent with `503`; retry after the
+    /// `Retry-After` delay.
+    case budgetCheckUnavailable
+
     /// The caller has spent an allowance measured over a window and must wait for that
     /// window to roll. Shares `429` with ``concurrencyLimitExceeded`` and, unlike it,
     /// does not drain early when the caller's own in-flight calls finish.
@@ -106,6 +131,16 @@ public enum RouterErrorType: Sendable, Equatable, Hashable {
     /// request in another workspace, so a probe with a guessed id learns nothing. A request that
     /// has merely aged out of its retention window is `410`, not this.
     case requestNotFound
+
+    /// The caller already has too many queued requests waiting to run, so this submit was
+    /// refused. Shares `429` with ``concurrencyLimitExceeded`` and is a separate bound: it
+    /// clears as the caller's own queued requests finish.
+    case queueBacklogFull
+
+    /// The request existed and finished, but its result is no longer stored. Sent with `410`
+    /// and permanent for that id, so do not retry the read; running the model again means
+    /// submitting a new request. Not ``requestNotFound``, which says the id was never valid.
+    case resultExpired
 
     /// A bucket this SDK version does not know. Treat like ``internalError``.
     ///
@@ -134,6 +169,8 @@ public enum RouterErrorType: Sendable, Equatable, Hashable {
         (.providerError, "provider_error"),
         (.providerTimeout, "provider_timeout"),
         (.insufficientCredits, "insufficient_credits"),
+        (.budgetExceeded, "budget_exceeded"),
+        (.budgetCheckUnavailable, "budget_check_unavailable"),
         (.modelNotFound, "model_not_found"),
         (.unauthorized, "unauthorized"),
         (.forbidden, "forbidden"),
@@ -146,7 +183,12 @@ public enum RouterErrorType: Sendable, Equatable, Hashable {
         (.rateLimited, "rate_limited"),
         (.cancelled, "cancelled"),
         (.queueTimeout, "queue_timeout"),
-        (.requestNotFound, "request_not_found")
+        (.requestNotFound, "request_not_found"),
+        (.queueBacklogFull, "queue_backlog_full"),
+        (.resultExpired, "result_expired"),
+        (.byokCredentialRejected, "byok_credential_rejected"),
+        (.noOutput, "no_output"),
+        (.persistOutputsForbidden, "persist_outputs_forbidden")
     ]
     // router-error-types:end
 
