@@ -528,6 +528,8 @@ enum RouterErrorMapping {
             return idempotencyKey != nil && hasValue(retryAfterHeader, in: headers)
                 ? .concurrencyLimitExceeded
                 : .invalidInput
+        // The contract pairs `410` with `result_expired` alone.
+        case 410: return .resultExpired
         case 429: return .concurrencyLimitExceeded
         case 503: return .serviceUnavailable
         case 504: return .providerTimeout
