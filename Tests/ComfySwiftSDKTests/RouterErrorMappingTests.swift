@@ -182,6 +182,7 @@ struct RouterErrorMappingTests {
             (403, .forbidden),
             (404, .modelNotFound),
             (409, .invalidInput),
+            (410, .resultExpired),
             (413, .internalError),
             (422, .invalidInput),
             (429, .concurrencyLimitExceeded),
