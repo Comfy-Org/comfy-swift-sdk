@@ -9,6 +9,9 @@ import Foundation
 /// base-URL validation, the redirect refusal, the 401 refresh and the wall-clock deadline
 /// four ways at once. What is genuinely different — and is all that lives here — is that the
 /// queue is *polled* rather than held open.
+/// Router refused cancellation for a request marked for dispatch.
+internal struct InFlightCancellationRefusal: Error {}
+
 extension RouterTransport {
 
     // MARK: - Request id
@@ -367,7 +370,7 @@ extension RouterTransport {
                   body?["error_type"] == nil,
                   response.http.value(forHTTPHeaderField: "X-Comfy-Error-Type") == nil {
             if reported == "ALREADY_COMPLETED" { return .alreadyCompleted }
-            if reported == "IN_FLIGHT" { return .inFlight }
+            if reported == "IN_FLIGHT" { throw InFlightCancellationRefusal() }
         }
 
         throw ComfyError.router(
@@ -795,12 +798,12 @@ extension RouterTransport {
                     transport: self
                 )
                 switch await cancelAfterWait(path: path, encodedRequestId: acknowledgement.encodedRequestId) {
-                case .success(.inFlight):
+                case .failure(let cancellationError) where cancellationError is InFlightCancellationRefusal:
                     return .detached(handle)
                 case .success(.alreadyCompleted):
                     return .completed(try await handle.result(timeout: 0))
                 case .failure(let cancellationError):
-                    throw ComfyError.routerSubscriptionTimeout(handle: handle, cancellationError: cancellationError)
+                    throw ComfyError.unknown(underlying: RouterRequestDetached(handle: handle, cancellationError: cancellationError))
                 case .success(.cancellationRequested):
                     break
                 }

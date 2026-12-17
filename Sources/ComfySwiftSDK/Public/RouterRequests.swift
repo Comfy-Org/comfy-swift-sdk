@@ -111,9 +111,6 @@ public enum RouterCancelOutcome: Sendable, Equatable {
 
     /// The request had already finished, so there was nothing to cancel.
     case alreadyCompleted
-
-    /// Router marked the request for dispatch and refused to cancel it.
-    case inFlight
 }
 
 /// The result of waiting for a queued Router request through subscribe.
@@ -121,6 +118,13 @@ public enum RouterSubscriptionOutcome: Sendable {
     case completed(RouterRunResult)
     /// The request may still run and bill on completion. Keep the handle to collect it.
     case detached(RouterRequestHandle)
+}
+
+/// Router may still finish this request. Use the original handle to collect it.
+public struct RouterRequestDetached: Error, Sendable {
+    public let handle: RouterRequestHandle
+    /// The underlying error when the SDK could not confirm cancellation.
+    public let cancellationError: Error?
 }
 
 // MARK: - Handle
@@ -293,11 +297,15 @@ public struct RouterRequestHandle: Sendable {
         timeout: TimeInterval = RouterModels.defaultRequestTimeout
     ) async throws -> RouterCancelOutcome {
         try RouterTransport.validateTimeout(timeout)
-        return try await transport.cancelRequest(
-            path: path,
-            encodedRequestId: encodedRequestId,
-            deadline: ContinuousClock.now.advanced(by: .seconds(timeout))
-        )
+        do {
+            return try await transport.cancelRequest(
+                path: path,
+                encodedRequestId: encodedRequestId,
+                deadline: ContinuousClock.now.advanced(by: .seconds(timeout))
+            )
+        } catch is InFlightCancellationRefusal {
+            throw ComfyError.unknown(underlying: RouterRequestDetached(handle: self, cancellationError: nil))
+        }
     }
 
     /// Polls the request and yields an observation each time its progress changes.

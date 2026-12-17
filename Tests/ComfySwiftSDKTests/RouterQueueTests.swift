@@ -852,17 +852,13 @@ struct RouterQueueTests {
         defer { TestURLProtocol.uninstall() }
 
         let updates = UpdateLog()
-        let outcome = try await makeModels().subscribe(
+        let result: RouterRunResult = try await makeModels().subscribe(
             Self.modelId,
             input: ["prompt": "a cat"],
             onQueueUpdate: { updates.append($0) },
             timeout: 30
         )
 
-        guard case let .completed(result) = outcome else {
-            Issue.record("expected a completed subscription")
-            return
-        }
         #expect(result.output["images"][0]["url"].stringValue == "https://cdn.example.test/a.png")
         #expect(log.matching("/requests").count == 1)
         #expect(log.matching("/status").count == 2)
@@ -1031,7 +1027,7 @@ struct RouterQueueTests {
         installStub(routes, log: log)
         defer { TestURLProtocol.uninstall() }
 
-        let outcome = try await makeModels().subscribe(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
+        let outcome = try await makeModels().subscribeDetaching(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
         guard case .detached(let handle) = outcome else {
             Issue.record("expected an in-flight request handle")
             return
@@ -1041,6 +1037,25 @@ struct RouterQueueTests {
         let result = try await handle.result(timeout: 0)
         #expect(result.output["images"][0]["url"].stringValue == "https://cdn.example.test/a.png")
         #expect(log.matching("/cancel").count == 1)
+    }
+
+    @Test("subscribe: the existing method exposes a detached handle in its error")
+    func subscribe_returns_detached_handle_in_error() async throws {
+        var routes = Routes()
+        routes.status = [
+            Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
+        ]
+        routes.cancel = [Stub(409, body: #"{"request_id":"req-1","status":"IN_FLIGHT"}"#)]
+        installStub(routes, log: RequestLog())
+        defer { TestURLProtocol.uninstall() }
+
+        do {
+            _ = try await makeModels().subscribe(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
+            Issue.record("expected the detached handle")
+        } catch ComfyError.unknown(let detached as RouterRequestDetached) {
+            #expect(detached.handle.requestId == "req-1")
+            #expect(detached.cancellationError == nil)
+        }
     }
 
     @Test("subscribe: cancellation after completion collects the existing result")
@@ -1055,7 +1070,7 @@ struct RouterQueueTests {
         installStub(routes, log: log)
         defer { TestURLProtocol.uninstall() }
 
-        let outcome = try await makeModels().subscribe(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
+        let outcome = try await makeModels().subscribeDetaching(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
         guard case .completed(let result) = outcome else {
             Issue.record("expected the completed result")
             return
@@ -1077,9 +1092,10 @@ struct RouterQueueTests {
         do {
             _ = try await makeModels().subscribe(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
             Issue.record("expected a timeout")
-        } catch ComfyError.routerSubscriptionTimeout(let handle, let failure) {
-            #expect(handle.requestId == "req-1")
-            guard case let ComfyError.router(routerError) = failure else {
+        } catch ComfyError.unknown(let detached as RouterRequestDetached) {
+            #expect(detached.handle.requestId == "req-1")
+            guard let failure = detached.cancellationError,
+                  case let ComfyError.router(routerError) = failure else {
                 Issue.record("expected the Router cancellation error")
                 return
             }
@@ -1099,9 +1115,10 @@ struct RouterQueueTests {
         do {
             _ = try await makeModels().subscribe(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
             Issue.record("expected a throw")
-        } catch ComfyError.routerSubscriptionTimeout(let handle, let failure) {
-            #expect(handle.requestId == "req-1")
-            guard case let ComfyError.router(routerError) = failure else {
+        } catch ComfyError.unknown(let detached as RouterRequestDetached) {
+            #expect(detached.handle.requestId == "req-1")
+            guard let failure = detached.cancellationError,
+                  case let ComfyError.router(routerError) = failure else {
                 Issue.record("expected the Router cancellation error")
                 return
             }
@@ -1119,7 +1136,7 @@ struct RouterQueueTests {
         defer { TestURLProtocol.uninstall() }
 
         let models = makeModels()
-        let task = Task { () -> RouterSubscriptionOutcome in
+        let task = Task { () -> RouterRunResult in
             try await models.subscribe(Self.modelId, input: ["prompt": "a cat"], timeout: 30)
         }
         // Long enough for the submit and the first poll to land, short enough to be inside the
@@ -1274,12 +1291,8 @@ struct RouterQueueTests {
         installStub(routes, log: log)
         defer { TestURLProtocol.uninstall() }
 
-        let outcome = try await makeModels().subscribe(Self.modelId, input: ["prompt": "a cat"])
+        let result = try await makeModels().subscribe(Self.modelId, input: ["prompt": "a cat"])
 
-        guard case let .completed(result) = outcome else {
-            Issue.record("expected a completed subscription")
-            return
-        }
         #expect(result.output["images"][0]["url"].stringValue == "https://cdn.example.test/a.png")
         #expect(log.matching("/status").count == 2)
         #expect(log.matching("/cancel").isEmpty)

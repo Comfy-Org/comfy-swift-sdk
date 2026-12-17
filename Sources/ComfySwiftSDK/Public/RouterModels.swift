@@ -389,6 +389,29 @@ public struct RouterModels: Sendable {
         )
     }
 
+    /// Submits a queued request and returns its output. When Router refuses a
+    /// timeout cancellation, `ComfyError.unknown` carries a ``RouterRequestDetached``. Collect using
+    /// the original handle or use `subscribeDetaching` for a returned outcome.
+    public func subscribe(
+        _ model: String,
+        input: [String: Any],
+        onQueueUpdate: (@Sendable (RouterRequestStatus) -> Void)? = nil,
+        timeout: TimeInterval = RouterModels.defaultTimeout,
+        idempotencyKey: String? = nil
+    ) async throws -> RouterRunResult {
+        switch try await subscribeDetaching(
+            model,
+            input: input,
+            onQueueUpdate: onQueueUpdate,
+            timeout: timeout,
+            idempotencyKey: idempotencyKey
+        ) {
+        case .completed(let result): return result
+        case .detached(let handle):
+            throw ComfyError.unknown(underlying: RouterRequestDetached(handle: handle, cancellationError: nil))
+        }
+    }
+
     /// Submits and waits for a queued generation. Save the detached handle if Router
     /// refuses cancellation after dispatch. Use ``submit(_:input:idempotencyKey:timeout:)``
     /// when you need to persist the handle before waiting.
@@ -410,7 +433,7 @@ public struct RouterModels: Sendable {
     /// When the wait expires, the SDK sends one cancellation request. It returns a
     /// handle if the generation is in flight and collects the output if it already
     /// finished. An accepted cancellation throws ``ComfyError/timeout``. A failed
-    /// cancellation throws `ComfyError.routerSubscriptionTimeout` with the handle.
+    /// cancellation wraps a ``RouterRequestDetached`` with the handle in `ComfyError.unknown`.
     /// Cancelling the calling task still attempts cancellation and throws
     /// ``ComfyError/cancelled``. If the polls were failing when time ran out, the SDK
     /// throws the last poll failure.
@@ -438,7 +461,7 @@ public struct RouterModels: Sendable {
     ///   contract reports as a completion like any other — and also when the budget ran out
     ///   while the status polls themselves were being refused, in which case the last refusal is
     ///   what is thrown rather than ``ComfyError/timeout``.
-    public func subscribe(
+    public func subscribeDetaching(
         _ model: String,
         input: [String: Any],
         onQueueUpdate: (@Sendable (RouterRequestStatus) -> Void)? = nil,

@@ -236,7 +236,6 @@ internal enum SDKLog {
         case .network:            return "ComfyError.network"
         case .offline:            return "ComfyError.offline"
         case .timeout:            return "ComfyError.timeout"
-        case .routerSubscriptionTimeout: return "ComfyError.routerSubscriptionTimeout"
         case .serverRejected:     return "ComfyError.serverRejected"
         case .contentFiltered:    return "ComfyError.contentFiltered"
         case .jobFailed:          return "ComfyError.jobFailed"

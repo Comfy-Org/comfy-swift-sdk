@@ -291,7 +291,7 @@ There is **no client-side flag**. The gate is server-side: outside the preview, 
 ### `subscribe` — submit, wait, collect, in one call
 
 ```swift
-let outcome = try await client.models.subscribe(
+let outcome = try await client.models.subscribeDetaching(
     "bfl/flux-2-pro",
     input: ["prompt": "a cat"],
     onQueueUpdate: { update in
@@ -361,11 +361,11 @@ Every terminal outcome reads `COMPLETED` on the status route — a provider fail
 - `subscribe` and `handle.result()` **throw** it, as `ComfyError.router(RouterError)` with the matching `errorType`. These are the calls that *collect*, so a `200` from the result route is never handed back as success when the completion reported a failure.
 - `handle.status()` and `handle.events()` **report** it: `errorType` carries the bucket on the observation. These are *views of the queue's progress* — reading a status is how you discover a failure, so failing the read would leave nowhere to discover it from. Same split as the Python and TypeScript SDKs. `events()` can still throw for things that are not the request's own outcome: a transport failure, an elapsed `timeout`, a cancelled task.
 
-`handle.cancel()` returns `.cancellationRequested` (`202`), `.alreadyCompleted` (`409` or legacy `400`), or `.inFlight` (`409`). Use `status()` to confirm the final outcome.
+`handle.cancel()` returns `.cancellationRequested` (`202`) or `.alreadyCompleted` (`409` or legacy `400`). If the request is already marked for dispatch, it throws `ComfyError.unknown` wrapping a `RouterRequestDetached` with the handle. Use `status()` to confirm the final outcome.
 
 ### What happens when the wait ends
 
-When `subscribe` times out, it sends one cancellation request. If Router refuses because the generation is already in flight, `subscribe` returns `.detached(handle)`. If the generation already completed, it collects the existing result. An accepted cancellation throws `ComfyError.timeout`. A failed cancellation throws `ComfyError.routerSubscriptionTimeout` with the handle and the cancellation error.
+When the wait times out, the SDK makes one cancellation attempt. If Router refuses because the generation is already in flight, `subscribeDetaching` returns `.detached(handle)` and `subscribe` throws `ComfyError.unknown` wrapping a `RouterRequestDetached` with the same handle. If the generation already completed, the SDK collects the existing result. An accepted cancellation throws `ComfyError.timeout`. On failed cancellation, the wrapped `RouterRequestDetached` also contains the cancellation error.
 
 Cancelling the calling `Task` still sends one best-effort cancellation and throws `ComfyError.cancelled`. Use `submit` to save the request handle before waiting if you need to recover it after cancelling the calling task.
 
