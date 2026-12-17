@@ -1164,6 +1164,7 @@ struct RouterQueueTests {
         var routes = Routes()
         routes.status = [
             Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
+            Stub(200, body: #"{"request_id":"req-1","status":"COMPLETED"}"#),
         ]
         routes.cancel = [Stub(409, body: #"{"request_id":"req-1","status":"ALREADY_COMPLETED","error":null,"error_type":null}"#)]
         installStub(routes, log: log)
@@ -1175,7 +1176,7 @@ struct RouterQueueTests {
             return
         }
         #expect(result.output["images"][0]["url"].stringValue == "https://cdn.example.test/a.png")
-        #expect(log.matching("/status").count == 1)
+        #expect(log.matching("/status").count == 2)
         #expect(log.matching("/cancel").count == 1)
         #expect(log.entries.last?.url?.path.hasSuffix("/requests/req-1") == true)
     }
@@ -1206,6 +1207,92 @@ struct RouterQueueTests {
         let result = try await handle.result(timeout: 0)
         #expect(result.output["images"][0]["url"].stringValue == "https://cdn.example.test/a.png")
         #expect(log.matching("/cancel").count == 1)
+    }
+
+    @Test("subscribeDetaching: terminal failure preserves the handle without fetching output")
+    func subscribe_does_not_collect_failed_terminal_status() async throws {
+        let log = RequestLog()
+        var routes = Routes()
+        routes.status = [
+            Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
+            Stub(200, body: #"{"request_id":"req-1","status":"COMPLETED","error_type":"provider_error"}"#),
+        ]
+        routes.cancel = [Stub(409, body: #"{"request_id":"req-1","status":"ALREADY_COMPLETED"}"#)]
+        installStub(routes, log: log)
+        defer { TestURLProtocol.uninstall() }
+
+        let outcome = try await makeModels().subscribeDetaching(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
+        guard case .detached(let handle) = outcome else {
+            Issue.record("expected the original request handle")
+            return
+        }
+        #expect(handle.requestId == "req-1")
+        #expect(log.matching("/status").count == 2)
+        #expect(log.matching("/requests/req-1").isEmpty)
+    }
+
+    @Test("subscribeDetaching: mismatched terminal status preserves the original handle")
+    func subscribe_does_not_collect_unverified_terminal_status() async throws {
+        let log = RequestLog()
+        var routes = Routes()
+        routes.status = [
+            Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
+            Stub(200, body: #"{"request_id":"different-request","status":"COMPLETED"}"#),
+        ]
+        routes.cancel = [Stub(409, body: #"{"request_id":"req-1","status":"ALREADY_COMPLETED"}"#)]
+        installStub(routes, log: log)
+        defer { TestURLProtocol.uninstall() }
+
+        let outcome = try await makeModels().subscribeDetaching(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
+        guard case .detached(let handle) = outcome else {
+            Issue.record("expected the original request handle")
+            return
+        }
+        #expect(handle.requestId == "req-1")
+        #expect(log.matching("/requests/req-1").isEmpty)
+    }
+
+    @Test("subscribeDetaching: a blocked OAuth refresh cannot hold the recovered handle")
+    func subscribe_keeps_handle_when_recovery_refresh_blocks() async throws {
+        let log = RequestLog()
+        var routes = Routes()
+        routes.status = [
+            Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
+            Stub(200, body: #"{"request_id":"req-1","status":"COMPLETED"}"#),
+        ]
+        routes.cancel = [Stub(409, body: #"{"request_id":"req-1","status":"ALREADY_COMPLETED"}"#)]
+        routes.result = [Stub(401, headers: ["X-Comfy-Error-Type": "unauthorized"], body: #"{"detail":"unauthorized"}"#)]
+        installStub(routes, log: log)
+        defer { TestURLProtocol.uninstall() }
+
+        let (refreshWait, unblockRefresh) = AsyncStream<Void>.makeStream()
+        let watchdog = Task {
+            try? await Task.sleep(for: .seconds(9))
+            unblockRefresh.finish()
+        }
+        defer {
+            watchdog.cancel()
+            unblockRefresh.finish()
+        }
+        let credential = ComfyCredential.oauthRefreshable(
+            tokenProvider: { "access-token" },
+            refreshProvider: {
+                for await _ in refreshWait {}
+                throw ComfyError.authExpired
+            },
+            tokenStore: { _ in },
+            expiryProvider: { Date().addingTimeInterval(3600) }
+        )
+        let start = ContinuousClock.now
+        let outcome = try await makeModels(credential: credential)
+            .subscribeDetaching(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
+        guard case .detached(let handle) = outcome else {
+            Issue.record("expected the original request handle")
+            return
+        }
+        #expect(handle.requestId == "req-1")
+        #expect(start.duration(to: .now) < .seconds(8))
+        #expect(log.matching("/requests/req-1").count == 1)
     }
 
     @Test("subscribe: a cancellation refusal for another request preserves the timeout")
