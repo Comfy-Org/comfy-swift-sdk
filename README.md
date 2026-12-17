@@ -356,7 +356,7 @@ Every terminal outcome reads `COMPLETED` on the status route — a provider fail
 - `subscribe` and `handle.result()` **throw** it, as `ComfyError.router(RouterError)` with the matching `errorType`. These are the calls that *collect*, so a `200` from the result route is never handed back as success when the completion reported a failure.
 - `handle.status()` and `handle.events()` **report** it: `errorType` carries the bucket on the observation. These are *views of the queue's progress* — reading a status is how you discover a failure, so failing the read would leave nowhere to discover it from. Same split as the Python and TypeScript SDKs. `events()` can still throw for things that are not the request's own outcome: a transport failure, an elapsed `timeout`, a cancelled task.
 
-Cancellation is a request, not a guarantee. `handle.cancel()` returns `.cancellationRequested` (`202`) or `.alreadyCompleted` (`400`) and throws for neither; the authority on what actually happened is the next `status()`.
+`handle.cancel()` returns `.cancellationRequested` (`202`) or `.alreadyCompleted` (`409` or legacy `400`). If the request is already marked for dispatch, it throws `ComfyError.unknown` wrapping a `RouterRequestDetached` with the handle. Use `status()` to confirm the final outcome.
 
 ### Giving up cancels, best-effort
 

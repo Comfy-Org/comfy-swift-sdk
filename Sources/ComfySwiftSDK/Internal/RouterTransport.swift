@@ -752,6 +752,8 @@ internal actor RouterTransport {
     ///   re-sending the same key joins it.
     /// - `504 deadline_exceeded` — Comfy stopped holding the connection at its own bound while
     ///   the generation kept running; the same key collects it.
+    /// A result GET separately opts into `503 service_unavailable` with `Retry-After`,
+    /// which means the existing result is retained and another read can collect it.
     ///
     /// The `429` case below is not a third contract pairing but tolerance for an intermediary
     /// that adds `Retry-After` to a rate-limit answer of its own — see the comment on it.
@@ -760,7 +762,11 @@ internal actor RouterTransport {
     /// `409 invalid_input` means the key is consumed and unreplayable (a new key is the only
     /// remedy, and re-sending would loop on the same refusal), and a `5xx` outside the pairing
     /// above has no contract saying anything is still running to collect.
-    internal static func collectDelay(status: Int, error: RouterError) -> TimeInterval? {
+    internal static func collectDelay(
+        status: Int,
+        error: RouterError,
+        allowsResultReadBackoff: Bool = false
+    ) -> TimeInterval? {
         guard let retryAfter = error.retryAfter else { return nil }
 
         let collectable: Bool
@@ -775,6 +781,9 @@ internal actor RouterTransport {
         case 429: collectable = true
         case 409: collectable = error.errorType == .concurrencyLimitExceeded
         case 504: collectable = error.errorType == .deadlineExceeded
+        // A busy result GET with Retry-After keeps the original output. This
+        // pairing applies only to the result route, never a generation POST.
+        case 503: collectable = allowsResultReadBackoff && error.errorType == .serviceUnavailable
         default: collectable = false
         }
         guard collectable else { return nil }
