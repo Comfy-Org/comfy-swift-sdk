@@ -330,7 +330,8 @@ extension RouterTransport {
         path: ModelPath,
         encodedRequestId: String,
         deadline: ContinuousClock.Instant,
-        maximumAttempts: Int? = nil
+        maximumAttempts: Int? = nil,
+        acceptsLegacyTerminal: Bool = true
     ) async throws -> RouterCancelOutcome {
         let url = try Self.routeURL(
             baseURL: baseURL,
@@ -359,7 +360,7 @@ extension RouterTransport {
         let reported = body?["status"]?.stringValue
         if response.http.statusCode == 400 {
             let legacyStatus = reported ?? body?["detail"]?.stringValue
-            if legacyStatus?.uppercased() == "ALREADY_COMPLETED" {
+            if acceptsLegacyTerminal && legacyStatus?.uppercased() == "ALREADY_COMPLETED" {
                 return .alreadyCompleted
             }
         } else if let requestId = encodedRequestId.removingPercentEncoding,
@@ -392,7 +393,8 @@ extension RouterTransport {
                 path: path,
                 encodedRequestId: encodedRequestId,
                 deadline: deadline,
-                maximumAttempts: 1
+                maximumAttempts: 1,
+                acceptsLegacyTerminal: false
             )
         }
         return await task.result
@@ -797,11 +799,20 @@ extension RouterTransport {
                     encodedRequestId: acknowledgement.encodedRequestId,
                     transport: self
                 )
-                switch await cancelAfterWait(path: path, encodedRequestId: acknowledgement.encodedRequestId) {
+                let cancellation = await cancelAfterWait(path: path, encodedRequestId: acknowledgement.encodedRequestId)
+                guard !Task.isCancelled else { throw ComfyError.cancelled }
+                switch cancellation {
                 case .failure(let cancellationError) where cancellationError is InFlightCancellationRefusal:
                     return .detached(handle)
                 case .success(.alreadyCompleted):
-                    return .completed(try await handle.result(timeout: 0))
+                    return .completed(try await collectRequest(
+                        path: path,
+                        requestId: acknowledgement.requestId,
+                        encodedRequestId: acknowledgement.encodedRequestId,
+                        idempotencyKey: idempotencyKey,
+                        timeout: 0,
+                        onEvent: onQueueUpdate
+                    ))
                 case .failure(let cancellationError):
                     throw ComfyError.unknown(underlying: RouterRequestDetached(handle: handle, cancellationError: cancellationError))
                 case .success(.cancellationRequested):
