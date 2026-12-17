@@ -386,15 +386,15 @@ extension RouterTransport {
         data: Data,
         encodedRequestId: String
     ) -> String? {
-        guard http.statusCode == 409,
-              http.value(forHTTPHeaderField: "X-Comfy-Error-Type") == nil,
+        guard http.value(forHTTPHeaderField: "X-Comfy-Error-Type") == nil,
               let body = RouterErrorMapping.jsonObject(from: data)?.objectValue,
               (body["error"] ?? .null) == .null,
               (body["error_type"] ?? .null) == .null,
               let requestId = encodedRequestId.removingPercentEncoding,
               let returnedId = body["request_id"]?.stringValue,
               let status = body["status"]?.stringValue,
-              status == "IN_FLIGHT" || status == "ALREADY_COMPLETED" else {
+              (http.statusCode == 422 && status == "IN_FLIGHT") ||
+              (http.statusCode == 409 && status == "ALREADY_COMPLETED") else {
             return nil
         }
         if returnedId == requestId { return status }

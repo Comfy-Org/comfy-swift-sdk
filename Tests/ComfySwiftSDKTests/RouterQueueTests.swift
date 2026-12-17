@@ -1043,7 +1043,7 @@ struct RouterQueueTests {
             Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
             Stub(200, body: #"{"request_id":"req-1","status":"COMPLETED"}"#),
         ]
-        routes.cancel = [Stub(409, body: #"{"request_id":"req-1","status":"IN_FLIGHT"}"#)]
+        routes.cancel = [Stub(422, body: #"{"request_id":"req-1","status":"IN_FLIGHT"}"#)]
         installStub(routes, log: log)
         defer { TestURLProtocol.uninstall() }
 
@@ -1065,7 +1065,7 @@ struct RouterQueueTests {
         routes.status = [
             Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
         ]
-        routes.cancel = [Stub(409, body: #"{"request_id":"req-1","status":"IN_FLIGHT"}"#)]
+        routes.cancel = [Stub(422, body: #"{"request_id":"req-1","status":"IN_FLIGHT"}"#)]
         installStub(routes, log: RequestLog())
         defer { TestURLProtocol.uninstall() }
 
@@ -1106,7 +1106,7 @@ struct RouterQueueTests {
         routes.status = [
             Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
         ]
-        routes.cancel = [Stub(409, body: #"{"request_id":"another-request","status":"IN_FLIGHT"}"#)]
+        routes.cancel = [Stub(422, body: #"{"request_id":"another-request","status":"IN_FLIGHT"}"#)]
         installStub(routes, log: RequestLog())
         defer { TestURLProtocol.uninstall() }
 
@@ -1120,7 +1120,7 @@ struct RouterQueueTests {
                 Issue.record("expected the Router cancellation error")
                 return
             }
-            #expect(routerError.httpStatus == 409)
+            #expect(routerError.httpStatus == 422)
         }
     }
 
@@ -1153,7 +1153,7 @@ struct RouterQueueTests {
         routes.status = [
             Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
         ]
-        routes.cancel = [Stub(409, body: #"{"request_id":"req-1","status":"IN_FLIGHT"}"#)]
+        routes.cancel = [Stub(422, body: #"{"request_id":"req-1","status":"IN_FLIGHT"}"#)]
         let (started, signal) = AsyncStream<Bool>.makeStream()
         let release = DispatchSemaphore(value: 0)
         installStub(routes, log: log) {
