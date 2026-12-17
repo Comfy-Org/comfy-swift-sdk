@@ -625,6 +625,43 @@ struct RouterQueueTests {
         #expect(result.idempotencyKey == nil)
     }
 
+    @Test("result: retries a busy 503 with Retry-After on the original request")
+    func result_retries_a_busy_read() async throws {
+        let log = RequestLog()
+        var routes = Routes()
+        routes.result.insert(
+            Stub(503, headers: ["Retry-After": "1", "X-Comfy-Error-Type": "service_unavailable"],
+                 body: #"{"error_type":"service_unavailable"}"#),
+            at: 0
+        )
+        installStub(routes, log: log)
+        defer { TestURLProtocol.uninstall() }
+
+        let result = try await makeModels().handle(Self.modelId, requestId: "req-1").result()
+
+        #expect(result.output["images"][0]["url"].stringValue == "https://cdn.example.test/a.png")
+        #expect(log.matching("/status").count == 1)
+        #expect(log.matching("/requests/req-1").filter { $0.method == "GET" }.count == 2)
+        #expect(log.matching("/requests").isEmpty)
+    }
+
+    @Test("result: a 503 without Retry-After is surfaced without retrying")
+    func result_surfaces_an_unpaced_503() async throws {
+        let log = RequestLog()
+        var routes = Routes()
+        routes.result = [Stub(503, body: #"{"error_type":"service_unavailable"}"#)]
+        installStub(routes, log: log)
+        defer { TestURLProtocol.uninstall() }
+
+        do {
+            _ = try await makeModels().handle(Self.modelId, requestId: "req-1").result()
+            Issue.record("expected a 503 error")
+        } catch {
+            #expect(Self.routerError(from: error)?.httpStatus == 503)
+        }
+        #expect(log.matching("/requests/req-1").filter { $0.method == "GET" }.count == 1)
+    }
+
     @Test("result: a body that is not a JSON object is returned unchanged, exactly as run does")
     func result_passes_a_non_object_body_through() async throws {
         var routes = Routes()
@@ -715,6 +752,50 @@ struct RouterQueueTests {
         defer { TestURLProtocol.uninstall() }
         let already = try await handle.cancel()
         #expect(already == .alreadyCompleted)
+    }
+
+    @Test("cancel: a verified 409 is an already-completed outcome")
+    func cancel_accepts_verified_terminal_response() async throws {
+        var routes = Routes()
+        routes.cancel = [Stub(409, body: #"{"request_id":"req-1","status":"ALREADY_COMPLETED"}"#)]
+        installStub(routes, log: RequestLog())
+        defer { TestURLProtocol.uninstall() }
+
+        let handle = try makeModels().handle(Self.modelId, requestId: "req-1")
+        let outcome = try await handle.cancel()
+        #expect(outcome == .alreadyCompleted)
+    }
+
+    @Test("cancel: a verified 422 preserves the in-flight request handle")
+    func cancel_preserves_in_flight_handle() async throws {
+        var routes = Routes()
+        routes.cancel = [Stub(422, body: #"{"request_id":"req-1","status":"IN_FLIGHT"}"#)]
+        installStub(routes, log: RequestLog())
+        defer { TestURLProtocol.uninstall() }
+
+        let handle = try makeModels().handle(Self.modelId, requestId: "req-1")
+        do {
+            _ = try await handle.cancel()
+            Issue.record("expected a typed in-flight refusal")
+        } catch ComfyError.unknown(let detached as RouterRequestDetached) {
+            #expect(detached.handle.requestId == handle.requestId)
+            #expect(detached.cancellationError == nil)
+        }
+    }
+
+    @Test("cancel: a response for another request is not accepted as terminal")
+    func cancel_rejects_a_mismatched_terminal_response() async throws {
+        var routes = Routes()
+        routes.cancel = [Stub(409, body: #"{"request_id":"req-2","status":"ALREADY_COMPLETED"}"#)]
+        installStub(routes, log: RequestLog())
+        defer { TestURLProtocol.uninstall() }
+
+        do {
+            _ = try await makeModels().handle(Self.modelId, requestId: "req-1").cancel()
+            Issue.record("expected an unverified refusal")
+        } catch {
+            #expect(Self.routerError(from: error)?.httpStatus == 409)
+        }
     }
 
     @Test("cancel: a 400 the contract does not name is still an error")

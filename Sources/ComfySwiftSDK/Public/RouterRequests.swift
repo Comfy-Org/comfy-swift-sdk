@@ -103,18 +103,24 @@ public struct RouterRequestStatus: Sendable, Equatable {
 
 /// What a cancel request achieved.
 ///
-/// Cancel is a *request*, not a guarantee: the model may finish before the cancellation is
-/// acted on. Either outcome here is a successful call — neither throws — and the authority on
-/// what actually happened is a subsequent ``RouterRequestHandle/status()``, where a
-/// cancellation that took effect reads `COMPLETED` carrying an
-/// ``RouterRequestStatus/errorType`` like every other terminal outcome.
+/// Poll the request after a cancellation response to learn its final state.
 public enum RouterCancelOutcome: Sendable, Equatable {
 
     /// The server accepted the cancellation request (`202`). It may still not take effect.
     case cancellationRequested
 
-    /// The request had already finished, so there was nothing to cancel (`400`).
+    /// The request had already finished, so there was nothing to cancel.
     case alreadyCompleted
+}
+
+/// Router may still finish this request. Use the original handle to collect it.
+public struct RouterRequestDetached: Error, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
+    public let handle: RouterRequestHandle
+    /// The underlying error when the SDK could not confirm cancellation.
+    public let cancellationError: Error?
+
+    public var description: String { "RouterRequestDetached" }
+    public var debugDescription: String { description }
 }
 
 // MARK: - Handle
@@ -275,23 +281,27 @@ public struct RouterRequestHandle: Sendable {
 
     /// Asks the server to cancel the request. One `PUT`.
     ///
-    /// A request, not a guarantee — see ``RouterCancelOutcome``. Neither outcome throws; a
-    /// cancellation that took effect reads back on ``status()`` as `COMPLETED` carrying an
+    /// See ``RouterCancelOutcome``. A cancellation that took effect reads back on
+    /// ``status()`` as `COMPLETED` carrying an
     /// ``RouterRequestStatus/errorType``, like every other terminal outcome.
     ///
     /// - Parameter timeout: Bound on this one call. Defaults to
     ///   ``RouterModels/defaultRequestTimeout``.
-    /// - Throws: ``ComfyError`` for a refusal that is neither of the two declared outcomes.
+    /// - Throws: ``ComfyError`` for a failure outside the declared outcomes.
     @discardableResult
     public func cancel(
         timeout: TimeInterval = RouterModels.defaultRequestTimeout
     ) async throws -> RouterCancelOutcome {
         try RouterTransport.validateTimeout(timeout)
-        return try await transport.cancelRequest(
-            path: path,
-            encodedRequestId: encodedRequestId,
-            deadline: ContinuousClock.now.advanced(by: .seconds(timeout))
-        )
+        do {
+            return try await transport.cancelRequest(
+                path: path,
+                encodedRequestId: encodedRequestId,
+                deadline: ContinuousClock.now.advanced(by: .seconds(timeout))
+            )
+        } catch is InFlightCancellationRefusal {
+            throw ComfyError.unknown(underlying: RouterRequestDetached(handle: self, cancellationError: nil))
+        }
     }
 
     /// Polls the request and yields an observation each time its progress changes.

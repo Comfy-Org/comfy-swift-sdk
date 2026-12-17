@@ -1,5 +1,8 @@
 import Foundation
 
+/// Router refused cancellation for a request marked for dispatch.
+internal struct InFlightCancellationRefusal: Error {}
+
 /// The transport behind Comfy Router's **queued** delivery mode — `submit`, `subscribe`,
 /// `handle`, and everything ``RouterRequestHandle`` can do.
 ///
@@ -300,6 +303,7 @@ extension RouterTransport {
                 idempotencyKey: nil,
                 deadline: deadline,
                 attempts: attempts,
+                allowsResultReadBackoff: true,
                 isSuccess: { $0 == 200 }
             )
         }
@@ -327,7 +331,8 @@ extension RouterTransport {
         path: ModelPath,
         encodedRequestId: String,
         deadline: ContinuousClock.Instant,
-        maximumAttempts: Int? = nil
+        maximumAttempts: Int? = nil,
+        acceptsLegacyTerminal: Bool = true
     ) async throws -> RouterCancelOutcome {
         let url = try Self.routeURL(
             baseURL: baseURL,
@@ -335,10 +340,8 @@ extension RouterTransport {
             path: path,
             requestId: encodedRequestId
         )
-        // `400` is admitted as a SUCCESS status here, and only here, so the body below can tell
-        // the contract's `ALREADY_COMPLETED` — an outcome, not a failure — apart from an
-        // ordinary `400`. Anything the body does not name is re-thrown as the Router error it
-        // is, so widening the accepted set does not widen what is reported as success.
+        // Parse just the typed cancellation outcomes. Preserve the legacy
+        // terminal response while deployments use the current 409 contract.
         let response = try await execute(deadline: deadline) { attempts in
             try await self.perform(
                 url: url,
@@ -348,15 +351,26 @@ extension RouterTransport {
                 deadline: deadline,
                 attempts: attempts,
                 maximumAttempts: maximumAttempts,
-                isSuccess: { $0 == 202 || $0 == 400 }
+                acceptsResponse: { http, data in
+                    Self.verifiedCancelStatus(http, data: data, encodedRequestId: encodedRequestId) != nil
+                },
+                isSuccess: { $0 == 202 || ($0 == 400 && acceptsLegacyTerminal) }
             )
         }
 
         if response.http.statusCode == 202 { return .cancellationRequested }
+        switch Self.verifiedCancelStatus(response.http, data: response.data, encodedRequestId: encodedRequestId) {
+        case "ALREADY_COMPLETED": return .alreadyCompleted
+        case "IN_FLIGHT": throw InFlightCancellationRefusal()
+        default: break
+        }
 
-        let root = RouterErrorMapping.jsonObject(from: response.data)
-        let reported = root?["status"].stringValue ?? root?["detail"].stringValue
-        if reported?.uppercased() == "ALREADY_COMPLETED" { return .alreadyCompleted }
+        let body = RouterErrorMapping.jsonObject(from: response.data)?.objectValue
+        let legacyStatus = body?["status"]?.stringValue ?? body?["detail"]?.stringValue
+        if acceptsLegacyTerminal && response.http.statusCode == 400 &&
+            legacyStatus?.uppercased() == "ALREADY_COMPLETED" {
+            return .alreadyCompleted
+        }
 
         throw ComfyError.router(
             RouterErrorMapping.routerError(
@@ -366,6 +380,28 @@ extension RouterTransport {
                 idempotencyKey: nil
             )
         )
+    }
+
+    private static func verifiedCancelStatus(
+        _ http: HTTPURLResponse,
+        data: Data,
+        encodedRequestId: String
+    ) -> String? {
+        guard http.value(forHTTPHeaderField: "X-Comfy-Error-Type") == nil,
+              let body = RouterErrorMapping.jsonObject(from: data)?.objectValue,
+              (body["error"] ?? .null) == .null,
+              (body["error_type"] ?? .null) == .null,
+              let requestId = encodedRequestId.removingPercentEncoding,
+              let returnedId = body["request_id"]?.stringValue,
+              let status = body["status"]?.stringValue,
+              (http.statusCode == 422 && status == "IN_FLIGHT") ||
+              (http.statusCode == 409 && status == "ALREADY_COMPLETED") else {
+            return nil
+        }
+        if returnedId == requestId { return status }
+        guard let original = UUID(uuidString: requestId),
+              UUID(uuidString: returnedId) == original else { return nil }
+        return status
     }
 
     /// One cancel, sent once, bounded short, and allowed to fail silently.
@@ -844,6 +880,8 @@ extension RouterTransport {
         deadline: ContinuousClock.Instant,
         attempts: AttemptCounter,
         maximumAttempts: Int? = nil,
+        allowsResultReadBackoff: Bool = false,
+        acceptsResponse: (@Sendable (HTTPURLResponse, Data) -> Bool)? = nil,
         isSuccess: @Sendable (Int) -> Bool
     ) async throws -> RouteResponse {
         let cap = maximumAttempts ?? self.maximumAttempts
@@ -894,7 +932,7 @@ extension RouterTransport {
             }
             let headers = Self.headerFields(of: http)
 
-            if isSuccess(http.statusCode) {
+            if isSuccess(http.statusCode) || acceptsResponse?(http, data) == true {
                 return RouteResponse(data: data, http: http, headers: headers)
             }
 
@@ -914,7 +952,11 @@ extension RouterTransport {
             // `409 invalid_input` and a `404 model_not_found` are all terminal here too — no
             // re-send, no sleep, the error straight back to the caller.
             guard attempts.count < cap,
-                  let delay = Self.collectDelay(status: http.statusCode, error: routerError),
+                  let delay = Self.collectDelay(
+                      status: http.statusCode,
+                      error: routerError,
+                      allowsResultReadBackoff: allowsResultReadBackoff
+                  ),
                   delay + Self.minimumAttemptBudget
                       <= Self.seconds(ContinuousClock.now.duration(to: deadline)) else {
                 SDKLog.routerRunFailed(status: http.statusCode, errorType: routerError.errorType)
