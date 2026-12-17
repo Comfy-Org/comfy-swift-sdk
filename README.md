@@ -365,7 +365,7 @@ Every terminal outcome reads `COMPLETED` on the status route — a provider fail
 
 ### What happens when the wait ends
 
-When the wait times out, the SDK makes one cancellation attempt. `subscribe` throws `ComfyError.timeout`. `subscribeDetaching` returns the original handle after an accepted cancellation or a typed refusal. Use it to collect the result or confirm that cancellation took effect. If the cancellation fails, `subscribeDetaching` throws `ComfyError.unknown` wrapping a `RouterRequestDetached` with the handle and the cancellation error.
+When the wait times out, the SDK makes one cancellation attempt. `subscribe` throws `ComfyError.timeout`. `subscribeDetaching` tries to collect a verified terminal result within the cleanup budget. It returns the original handle if collection fails, the request is still running, or cancellation was accepted. If the cancellation fails, `subscribeDetaching` throws `ComfyError.unknown` wrapping a `RouterRequestDetached` with the handle and the cancellation error.
 
 Cancelling the calling `Task` still sends one best-effort cancellation and throws `ComfyError.cancelled`. Use `submit` to save the request handle before waiting if you need to recover it after cancelling the calling task.
 

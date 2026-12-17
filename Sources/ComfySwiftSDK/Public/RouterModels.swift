@@ -424,9 +424,10 @@ public struct RouterModels: Sendable {
     /// `401`/`403` and a `4xx` — a `404 request_not_found` above all — end the call at once,
     /// because asking again would only repeat them.
     ///
-    /// When the wait expires, the SDK sends one cancellation request and returns
-    /// the original handle. Use the handle to collect the result or confirm that
-    /// cancellation took effect. A cancellation failure wraps
+    /// When the wait expires, the SDK sends one cancellation request. A verified
+    /// terminal reply allows a result fetch within the remaining cleanup budget.
+    /// If collection fails, or the request is still running or cancellation was
+    /// accepted, the SDK returns the original handle. A cancellation failure wraps
     /// ``RouterRequestDetached`` with the original handle in `ComfyError.unknown`.
     /// Cancelling the calling task still attempts cancellation and throws
     /// ``ComfyError/cancelled``. If polls were failing when time ran out, the SDK

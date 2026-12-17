@@ -1,5 +1,8 @@
 import Foundation
 
+/// Router refused cancellation for a request marked for dispatch.
+internal struct InFlightCancellationRefusal: Error {}
+
 /// The transport behind Comfy Router's **queued** delivery mode — `submit`, `subscribe`,
 /// `handle`, and everything ``RouterRequestHandle`` can do.
 ///
@@ -9,9 +12,6 @@ import Foundation
 /// base-URL validation, the redirect refusal, the 401 refresh and the wall-clock deadline
 /// four ways at once. What is genuinely different — and is all that lives here — is that the
 /// queue is *polled* rather than held open.
-/// Router refused cancellation for a request marked for dispatch.
-internal struct InFlightCancellationRefusal: Error {}
-
 extension RouterTransport {
 
     // MARK: - Request id
@@ -819,15 +819,26 @@ extension RouterTransport {
                     encodedRequestId: acknowledgement.encodedRequestId,
                     transport: self
                 )
+                let recoveryDeadline = ContinuousClock.now.advanced(by: .seconds(Self.bestEffortCancelTimeout))
                 let cancellation = await cancelAfterWait(path: path, encodedRequestId: acknowledgement.encodedRequestId)
                 guard !Task.isCancelled else { throw ComfyError.cancelled }
                 guard detachesOnTimeout else { throw error }
                 switch cancellation {
                 case .failure(let cancellationError) where cancellationError is InFlightCancellationRefusal:
                     return .detached(handle)
-                case .success:
-                    // The caller can collect a finished request or check whether
-                    // an accepted cancellation took effect without extending this wait.
+                case .success(.alreadyCompleted):
+                    do {
+                        return .completed(try await requestResult(
+                            path: path,
+                            encodedRequestId: acknowledgement.encodedRequestId,
+                            idempotencyKey: idempotencyKey,
+                            deadline: recoveryDeadline
+                        ))
+                    } catch {
+                        guard !Task.isCancelled else { throw ComfyError.cancelled }
+                        return .detached(handle)
+                    }
+                case .success(.cancellationRequested):
                     return .detached(handle)
                 case .failure(let cancellationError):
                     throw ComfyError.unknown(underlying: RouterRequestDetached(handle: handle, cancellationError: cancellationError))

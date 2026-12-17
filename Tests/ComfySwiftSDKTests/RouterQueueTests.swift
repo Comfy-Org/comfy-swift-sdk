@@ -1077,24 +1077,51 @@ struct RouterQueueTests {
         }
     }
 
-    @Test("subscribe: a terminal cancellation response keeps the completed result collectable")
+    @Test("subscribeDetaching: a terminal cancellation response collects the completed result")
     func subscribe_collects_after_terminal_cancel_response() async throws {
         let log = RequestLog()
         var routes = Routes()
         routes.status = [
             Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
-            Stub(200, body: #"{"request_id":"req-1","status":"COMPLETED"}"#),
         ]
         routes.cancel = [Stub(409, body: #"{"request_id":"req-1","status":"ALREADY_COMPLETED","error":null,"error_type":null}"#)]
         installStub(routes, log: log)
         defer { TestURLProtocol.uninstall() }
 
         let outcome = try await makeModels().subscribeDetaching(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
-        guard case .detached(let handle) = outcome else {
-            Issue.record("expected the completed request handle")
+        guard case .completed(let result) = outcome else {
+            Issue.record("expected the completed result")
             return
         }
+        #expect(result.output["images"][0]["url"].stringValue == "https://cdn.example.test/a.png")
         #expect(log.matching("/status").count == 1)
+        #expect(log.matching("/cancel").count == 1)
+        #expect(log.entries.last?.url?.path.hasSuffix("/requests/req-1") == true)
+    }
+
+    @Test("subscribeDetaching: a failed terminal collection preserves the original handle")
+    func subscribe_keeps_handle_when_terminal_collection_fails() async throws {
+        let log = RequestLog()
+        var routes = Routes()
+        routes.status = [
+            Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
+            Stub(200, body: #"{"request_id":"req-1","status":"COMPLETED"}"#),
+        ]
+        routes.cancel = [Stub(409, body: #"{"request_id":"req-1","status":"ALREADY_COMPLETED"}"#)]
+        routes.result = [
+            Stub(404, body: #"{"error_type":"request_not_found"}"#),
+            Stub(200, body: #"{"images":[{"url":"https://cdn.example.test/a.png"}]}"#),
+        ]
+        installStub(routes, log: log)
+        defer { TestURLProtocol.uninstall() }
+
+        let outcome = try await makeModels().subscribeDetaching(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
+        guard case .detached(let handle) = outcome else {
+            Issue.record("expected the original request handle")
+            return
+        }
+        #expect(handle.requestId == "req-1")
+        #expect(log.entries.last?.url?.path.hasSuffix("/requests/req-1") == true)
         let result = try await handle.result(timeout: 0)
         #expect(result.output["images"][0]["url"].stringValue == "https://cdn.example.test/a.png")
         #expect(log.matching("/cancel").count == 1)
