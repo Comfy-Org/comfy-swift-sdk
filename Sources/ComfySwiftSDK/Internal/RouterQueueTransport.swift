@@ -350,28 +350,25 @@ extension RouterTransport {
                 deadline: deadline,
                 attempts: attempts,
                 maximumAttempts: maximumAttempts,
-                isSuccess: { $0 == 202 || $0 == 400 || $0 == 409 }
+                acceptsResponse: { http, data in
+                    Self.verifiedCancelStatus(http, data: data, encodedRequestId: encodedRequestId) != nil
+                },
+                isSuccess: { $0 == 202 || ($0 == 400 && acceptsLegacyTerminal) }
             )
         }
 
         if response.http.statusCode == 202 { return .cancellationRequested }
+        switch Self.verifiedCancelStatus(response.http, data: response.data, encodedRequestId: encodedRequestId) {
+        case "ALREADY_COMPLETED": return .alreadyCompleted
+        case "IN_FLIGHT": throw InFlightCancellationRefusal()
+        default: break
+        }
 
         let body = RouterErrorMapping.jsonObject(from: response.data)?.objectValue
-        let reported = body?["status"]?.stringValue
-        if response.http.statusCode == 400 {
-            let legacyStatus = reported ?? body?["detail"]?.stringValue
-            if acceptsLegacyTerminal && legacyStatus?.uppercased() == "ALREADY_COMPLETED" {
-                return .alreadyCompleted
-            }
-        } else if let requestId = encodedRequestId.removingPercentEncoding,
-                  let returnedId = body?["request_id"]?.stringValue,
-                  returnedId == requestId ||
-                      returnedId == UUID(uuidString: requestId)?.uuidString.lowercased(),
-                  body?["error"] == nil,
-                  body?["error_type"] == nil,
-                  response.http.value(forHTTPHeaderField: "X-Comfy-Error-Type") == nil {
-            if reported == "ALREADY_COMPLETED" { return .alreadyCompleted }
-            if reported == "IN_FLIGHT" { throw InFlightCancellationRefusal() }
+        let legacyStatus = body?["status"]?.stringValue ?? body?["detail"]?.stringValue
+        if acceptsLegacyTerminal && response.http.statusCode == 400 &&
+            legacyStatus?.uppercased() == "ALREADY_COMPLETED" {
+            return .alreadyCompleted
         }
 
         throw ComfyError.router(
@@ -382,6 +379,28 @@ extension RouterTransport {
                 idempotencyKey: nil
             )
         )
+    }
+
+    private static func verifiedCancelStatus(
+        _ http: HTTPURLResponse,
+        data: Data,
+        encodedRequestId: String
+    ) -> String? {
+        guard http.statusCode == 409,
+              http.value(forHTTPHeaderField: "X-Comfy-Error-Type") == nil,
+              let body = RouterErrorMapping.jsonObject(from: data)?.objectValue,
+              (body["error"] ?? .null) == .null,
+              (body["error_type"] ?? .null) == .null,
+              let requestId = encodedRequestId.removingPercentEncoding,
+              let returnedId = body["request_id"]?.stringValue,
+              let status = body["status"]?.stringValue,
+              status == "IN_FLIGHT" || status == "ALREADY_COMPLETED" else {
+            return nil
+        }
+        if returnedId == requestId { return status }
+        guard let original = UUID(uuidString: requestId),
+              UUID(uuidString: returnedId) == original else { return nil }
+        return status
     }
 
     /// Send one bounded cancellation on a detached task so a caller abort
@@ -732,7 +751,8 @@ extension RouterTransport {
         body: Data,
         idempotencyKey: String,
         timeout: TimeInterval,
-        onQueueUpdate: (@Sendable (RouterRequestStatus) -> Void)?
+        onQueueUpdate: (@Sendable (RouterRequestStatus) -> Void)?,
+        detachesOnTimeout: Bool
     ) async throws -> RouterSubscriptionOutcome {
         try Self.validateTimeout(timeout)
         // ONE deadline for the whole call, taken once and spent from — the submit, the polls,
@@ -801,22 +821,16 @@ extension RouterTransport {
                 )
                 let cancellation = await cancelAfterWait(path: path, encodedRequestId: acknowledgement.encodedRequestId)
                 guard !Task.isCancelled else { throw ComfyError.cancelled }
+                guard detachesOnTimeout else { throw error }
                 switch cancellation {
                 case .failure(let cancellationError) where cancellationError is InFlightCancellationRefusal:
                     return .detached(handle)
-                case .success(.alreadyCompleted):
-                    return .completed(try await collectRequest(
-                        path: path,
-                        requestId: acknowledgement.requestId,
-                        encodedRequestId: acknowledgement.encodedRequestId,
-                        idempotencyKey: idempotencyKey,
-                        timeout: 0,
-                        onEvent: onQueueUpdate
-                    ))
+                case .success:
+                    // The caller can collect a finished request or check whether
+                    // an accepted cancellation took effect without extending this wait.
+                    return .detached(handle)
                 case .failure(let cancellationError):
                     throw ComfyError.unknown(underlying: RouterRequestDetached(handle: handle, cancellationError: cancellationError))
-                case .success(.cancellationRequested):
-                    break
                 }
             case .cancelled:
                 _ = await cancelAfterWait(path: path, encodedRequestId: acknowledgement.encodedRequestId)
@@ -874,6 +888,7 @@ extension RouterTransport {
         deadline: ContinuousClock.Instant,
         attempts: AttemptCounter,
         maximumAttempts: Int? = nil,
+        acceptsResponse: (@Sendable (HTTPURLResponse, Data) -> Bool)? = nil,
         isSuccess: @Sendable (Int) -> Bool
     ) async throws -> RouteResponse {
         let cap = maximumAttempts ?? self.maximumAttempts
@@ -924,7 +939,7 @@ extension RouterTransport {
             }
             let headers = Self.headerFields(of: http)
 
-            if isSuccess(http.statusCode) {
+            if isSuccess(http.statusCode) || acceptsResponse?(http, data) == true {
                 return RouteResponse(data: data, http: http, headers: headers)
             }
 

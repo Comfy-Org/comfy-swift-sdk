@@ -116,15 +116,18 @@ public enum RouterCancelOutcome: Sendable, Equatable {
 /// The result of waiting for a queued Router request through subscribe.
 public enum RouterSubscriptionOutcome: Sendable {
     case completed(RouterRunResult)
-    /// The request may still run and bill on completion. Keep the handle to collect it.
+    /// Keep the handle to collect the result or check whether cancellation took effect.
     case detached(RouterRequestHandle)
 }
 
 /// Router may still finish this request. Use the original handle to collect it.
-public struct RouterRequestDetached: Error, Sendable {
+public struct RouterRequestDetached: Error, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     public let handle: RouterRequestHandle
     /// The underlying error when the SDK could not confirm cancellation.
     public let cancellationError: Error?
+
+    public var description: String { "RouterRequestDetached" }
+    public var debugDescription: String { description }
 }
 
 // MARK: - Handle

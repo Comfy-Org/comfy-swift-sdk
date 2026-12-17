@@ -389,9 +389,8 @@ public struct RouterModels: Sendable {
         )
     }
 
-    /// Submits a queued request and returns its output. When Router refuses a
-    /// timeout cancellation, `ComfyError.unknown` carries a ``RouterRequestDetached``. Collect using
-    /// the original handle or use `subscribeDetaching` for a returned outcome.
+    /// Submits a queued request and returns its output. A timeout throws
+    /// ``ComfyError/timeout``. Use `subscribeDetaching` to keep the request handle.
     public func subscribe(
         _ model: String,
         input: [String: Any],
@@ -399,17 +398,12 @@ public struct RouterModels: Sendable {
         timeout: TimeInterval = RouterModels.defaultTimeout,
         idempotencyKey: String? = nil
     ) async throws -> RouterRunResult {
-        switch try await subscribeDetaching(
-            model,
-            input: input,
-            onQueueUpdate: onQueueUpdate,
-            timeout: timeout,
-            idempotencyKey: idempotencyKey
-        ) {
-        case .completed(let result): return result
-        case .detached(let handle):
-            throw ComfyError.unknown(underlying: RouterRequestDetached(handle: handle, cancellationError: nil))
-        }
+        let outcome = try await subscribeRequest(
+            model, input: input, onQueueUpdate: onQueueUpdate, timeout: timeout,
+            idempotencyKey: idempotencyKey, detachesOnTimeout: false
+        )
+        guard case .completed(let result) = outcome else { throw ComfyError.timeout }
+        return result
     }
 
     /// Submits and waits for a queued generation. Save the detached handle if Router
@@ -430,12 +424,12 @@ public struct RouterModels: Sendable {
     /// `401`/`403` and a `4xx` — a `404 request_not_found` above all — end the call at once,
     /// because asking again would only repeat them.
     ///
-    /// When the wait expires, the SDK sends one cancellation request. It returns a
-    /// handle if the generation is in flight and collects the output if it already
-    /// finished. An accepted cancellation throws ``ComfyError/timeout``. A failed
-    /// cancellation wraps a ``RouterRequestDetached`` with the handle in `ComfyError.unknown`.
+    /// When the wait expires, the SDK sends one cancellation request and returns
+    /// the original handle. Use the handle to collect the result or confirm that
+    /// cancellation took effect. A cancellation failure wraps
+    /// ``RouterRequestDetached`` with the original handle in `ComfyError.unknown`.
     /// Cancelling the calling task still attempts cancellation and throws
-    /// ``ComfyError/cancelled``. If the polls were failing when time ran out, the SDK
+    /// ``ComfyError/cancelled``. If polls were failing when time ran out, the SDK
     /// throws the last poll failure.
     ///
     /// - Parameters:
@@ -468,6 +462,20 @@ public struct RouterModels: Sendable {
         timeout: TimeInterval = RouterModels.defaultTimeout,
         idempotencyKey: String? = nil
     ) async throws -> RouterSubscriptionOutcome {
+        try await subscribeRequest(
+            model, input: input, onQueueUpdate: onQueueUpdate, timeout: timeout,
+            idempotencyKey: idempotencyKey, detachesOnTimeout: true
+        )
+    }
+
+    private func subscribeRequest(
+        _ model: String,
+        input: [String: Any],
+        onQueueUpdate: (@Sendable (RouterRequestStatus) -> Void)?,
+        timeout: TimeInterval,
+        idempotencyKey: String?,
+        detachesOnTimeout: Bool
+    ) async throws -> RouterSubscriptionOutcome {
         let path = try RouterTransport.parseModelId(model)
         try RouterTransport.validateTimeout(timeout)
         let body = try RouterTransport.serializeInput(input)
@@ -479,7 +487,8 @@ public struct RouterModels: Sendable {
             body: body,
             idempotencyKey: key,
             timeout: timeout,
-            onQueueUpdate: onQueueUpdate
+            onQueueUpdate: onQueueUpdate,
+            detachesOnTimeout: detachesOnTimeout
         )
     }
 
