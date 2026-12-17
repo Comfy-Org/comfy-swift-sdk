@@ -303,6 +303,7 @@ extension RouterTransport {
                 idempotencyKey: nil,
                 deadline: deadline,
                 attempts: attempts,
+                allowsResultReadBackoff: true,
                 isSuccess: { $0 == 200 }
             )
         }
@@ -899,6 +900,7 @@ extension RouterTransport {
         deadline: ContinuousClock.Instant,
         attempts: AttemptCounter,
         maximumAttempts: Int? = nil,
+        allowsResultReadBackoff: Bool = false,
         acceptsResponse: (@Sendable (HTTPURLResponse, Data) -> Bool)? = nil,
         isSuccess: @Sendable (Int) -> Bool
     ) async throws -> RouteResponse {
@@ -970,7 +972,11 @@ extension RouterTransport {
             // `409 invalid_input` and a `404 model_not_found` are all terminal here too — no
             // re-send, no sleep, the error straight back to the caller.
             guard attempts.count < cap,
-                  let delay = Self.collectDelay(status: http.statusCode, error: routerError),
+                  let delay = Self.collectDelay(
+                      status: http.statusCode,
+                      error: routerError,
+                      allowsResultReadBackoff: allowsResultReadBackoff
+                  ),
                   delay + Self.minimumAttemptBudget
                       <= Self.seconds(ContinuousClock.now.duration(to: deadline)) else {
                 SDKLog.routerRunFailed(status: http.statusCode, errorType: routerError.errorType)
