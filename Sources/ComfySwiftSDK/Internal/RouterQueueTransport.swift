@@ -352,11 +352,22 @@ extension RouterTransport {
 
         if response.http.statusCode == 202 { return .cancellationRequested }
 
-        let root = RouterErrorMapping.jsonObject(from: response.data)
-        let reported = root?["status"].stringValue ?? root?["detail"].stringValue
-        if reported?.uppercased() == "ALREADY_COMPLETED" { return .alreadyCompleted }
-        if response.http.statusCode == 409 && root?["status"].stringValue == "IN_FLIGHT" {
-            return .inFlight
+        let body = RouterErrorMapping.jsonObject(from: response.data)?.objectValue
+        let reported = body?["status"]?.stringValue
+        if response.http.statusCode == 400 {
+            let legacyStatus = reported ?? body?["detail"]?.stringValue
+            if legacyStatus?.uppercased() == "ALREADY_COMPLETED" {
+                return .alreadyCompleted
+            }
+        } else if let requestId = encodedRequestId.removingPercentEncoding,
+                  let returnedId = body?["request_id"]?.stringValue,
+                  returnedId == requestId ||
+                      returnedId == UUID(uuidString: requestId)?.uuidString.lowercased(),
+                  body?["error"] == nil,
+                  body?["error_type"] == nil,
+                  response.http.value(forHTTPHeaderField: "X-Comfy-Error-Type") == nil {
+            if reported == "ALREADY_COMPLETED" { return .alreadyCompleted }
+            if reported == "IN_FLIGHT" { return .inFlight }
         }
 
         throw ComfyError.router(

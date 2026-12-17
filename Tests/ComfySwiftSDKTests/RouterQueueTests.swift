@@ -1064,6 +1064,29 @@ struct RouterQueueTests {
         #expect(log.matching("/cancel").count == 1)
     }
 
+    @Test("subscribe: a cancellation refusal for another request preserves the timeout")
+    func subscribe_rejects_cancel_response_for_another_request() async throws {
+        var routes = Routes()
+        routes.status = [
+            Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
+        ]
+        routes.cancel = [Stub(409, body: #"{"request_id":"another-request","status":"IN_FLIGHT"}"#)]
+        installStub(routes, log: RequestLog())
+        defer { TestURLProtocol.uninstall() }
+
+        do {
+            _ = try await makeModels().subscribe(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
+            Issue.record("expected a timeout")
+        } catch ComfyError.routerSubscriptionTimeout(let handle, let failure) {
+            #expect(handle.requestId == "req-1")
+            guard case let ComfyError.router(routerError) = failure else {
+                Issue.record("expected the Router cancellation error")
+                return
+            }
+            #expect(routerError.httpStatus == 409)
+        }
+    }
+
     @Test("subscribe: a failing best-effort cancel never masks the timeout it is cleaning up after")
     func subscribe_cancel_failure_does_not_mask_the_timeout() async throws {
         let log = RequestLog()
