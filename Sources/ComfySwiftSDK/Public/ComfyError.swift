@@ -66,6 +66,9 @@ public enum ComfyError: Error, Sendable {
     /// The request did not complete within the SDK's timeout window.
     case timeout
 
+    /// The Router subscription timed out and its cancellation attempt failed.
+    case routerSubscriptionTimeout(handle: RouterRequestHandle, cancellationError: Error)
+
     /// The server rejected the workflow with a structured reason.
     case serverRejected(reason: ServerRejectionReason)
 
@@ -153,6 +156,8 @@ extension ComfyError: CustomStringConvertible, CustomDebugStringConvertible {
             return "ComfyError.offline"
         case .timeout:
             return "ComfyError.timeout"
+        case .routerSubscriptionTimeout:
+            return "ComfyError.routerSubscriptionTimeout"
         case let .serverRejected(reason):
             return "ComfyError.serverRejected(reason: \(Self.rendered(reason)))"
         case .contentFiltered:

@@ -230,7 +230,7 @@ internal actor PollingFallback {
              .authCodeRejected, .contentFiltered, .serverRejected, .jobFailed,
              .cancelled, .unknown:
             return false
-        case .router:
+        case .router, .routerSubscriptionTimeout:
             // Not reachable today — this poller retries the job-status endpoint,
             // and nothing on that path raises `.router`. Non-transient is also
             // the safe default if it ever becomes reachable: Router states its

@@ -291,17 +291,22 @@ There is **no client-side flag**. The gate is server-side: outside the preview, 
 ### `subscribe` — submit, wait, collect, in one call
 
 ```swift
-let result = try await client.models.subscribe(
+let outcome = try await client.models.subscribe(
     "bfl/flux-2-pro",
     input: ["prompt": "a cat"],
     onQueueUpdate: { update in
         print(update.state.rawValue, update.queuePosition ?? 0)
     }
 )
-print("Image URL:", result.output["images"][0]["url"].stringValue ?? "")
+switch outcome {
+case .completed(let result):
+    print("Image URL:", result.output["images"][0]["url"].stringValue ?? "")
+case .detached(let handle):
+    myDatabase.save(model: handle.model, requestId: handle.requestId)
+}
 ```
 
-It returns the same `RouterRunResult` that `run` does. `timeout:` bounds the **whole** wait — the submit, the poll requests, their re-sends, the pauses between them and the result fetch — as a real wall-clock stop on a monotonic clock, not an idle timeout. It defaults to `RouterModels.defaultTimeout` (660 s).
+A completed subscription contains the same `RouterRunResult` as `run`. A detached subscription contains the handle you can use to collect the result later via `handle.result()`. `timeout:` bounds the **whole** wait — the submit, the poll requests, their re-sends, the pauses between them and the result fetch — as a real wall-clock stop on a monotonic clock, not an idle timeout. It defaults to `RouterModels.defaultTimeout` (660 s).
 
 ### `submit` — get a handle back immediately
 
@@ -356,11 +361,13 @@ Every terminal outcome reads `COMPLETED` on the status route — a provider fail
 - `subscribe` and `handle.result()` **throw** it, as `ComfyError.router(RouterError)` with the matching `errorType`. These are the calls that *collect*, so a `200` from the result route is never handed back as success when the completion reported a failure.
 - `handle.status()` and `handle.events()` **report** it: `errorType` carries the bucket on the observation. These are *views of the queue's progress* — reading a status is how you discover a failure, so failing the read would leave nowhere to discover it from. Same split as the Python and TypeScript SDKs. `events()` can still throw for things that are not the request's own outcome: a transport failure, an elapsed `timeout`, a cancelled task.
 
-Cancellation is a request, not a guarantee. `handle.cancel()` returns `.cancellationRequested` (`202`) or `.alreadyCompleted` (`400`) and throws for neither; the authority on what actually happened is the next `status()`.
+`handle.cancel()` returns `.cancellationRequested` (`202`), `.alreadyCompleted` (`409` or legacy `400`), or `.inFlight` (`409`). Use `status()` to confirm the final outcome.
 
-### Giving up cancels, best-effort
+### What happens when the wait ends
 
-When `subscribe`'s `timeout` elapses, or you cancel the calling `Task`, the SDK issues **one** cancel for the queued request — sent once, no retries, bounded to a few seconds — and then throws `ComfyError.timeout` or `ComfyError.cancelled`. The cancel is cleanup: its own failure never replaces the error you are being handed, and the request may still complete and be charged.
+When `subscribe` times out, it sends one cancellation request. If Router refuses because the generation is already in flight, `subscribe` returns `.detached(handle)`. If the generation already completed, it collects the existing result. An accepted cancellation throws `ComfyError.timeout`. A failed cancellation throws `ComfyError.routerSubscriptionTimeout` with the handle and the cancellation error.
+
+Cancelling the calling `Task` still sends one best-effort cancellation and throws `ComfyError.cancelled`. Use `submit` to save the request handle before waiting if you need to recover it after cancelling the calling task.
 
 A budget that ran out while the *polls themselves* were failing is the one case that does not cancel: it throws the poll failure rather than `ComfyError.timeout`, and asking the server to abandon a generation that is probably fine, over a link that is evidently down, is not cleanup worth doing. Call `handle.cancel()` yourself if you want it.
 

@@ -852,13 +852,17 @@ struct RouterQueueTests {
         defer { TestURLProtocol.uninstall() }
 
         let updates = UpdateLog()
-        let result = try await makeModels().subscribe(
+        let outcome = try await makeModels().subscribe(
             Self.modelId,
             input: ["prompt": "a cat"],
             onQueueUpdate: { updates.append($0) },
             timeout: 30
         )
 
+        guard case let .completed(result) = outcome else {
+            Issue.record("expected a completed subscription")
+            return
+        }
         #expect(result.output["images"][0]["url"].stringValue == "https://cdn.example.test/a.png")
         #expect(log.matching("/requests").count == 1)
         #expect(log.matching("/status").count == 2)
@@ -1015,6 +1019,51 @@ struct RouterQueueTests {
         #expect(log.entries.last?.url?.absoluteString == Self.cancelURL)
     }
 
+    @Test("subscribe: a refused cancellation returns the original handle")
+    func subscribe_detaches_in_flight_request() async throws {
+        let log = RequestLog()
+        var routes = Routes()
+        routes.status = [
+            Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
+            Stub(200, body: #"{"request_id":"req-1","status":"COMPLETED"}"#),
+        ]
+        routes.cancel = [Stub(409, body: #"{"request_id":"req-1","status":"IN_FLIGHT"}"#)]
+        installStub(routes, log: log)
+        defer { TestURLProtocol.uninstall() }
+
+        let outcome = try await makeModels().subscribe(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
+        guard case .detached(let handle) = outcome else {
+            Issue.record("expected an in-flight request handle")
+            return
+        }
+        #expect(handle.requestId == "req-1")
+        #expect(handle.model == Self.modelId)
+        let result = try await handle.result(timeout: 0)
+        #expect(result.output["images"][0]["url"].stringValue == "https://cdn.example.test/a.png")
+        #expect(log.matching("/cancel").count == 1)
+    }
+
+    @Test("subscribe: cancellation after completion collects the existing result")
+    func subscribe_collects_after_terminal_cancel_response() async throws {
+        let log = RequestLog()
+        var routes = Routes()
+        routes.status = [
+            Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
+            Stub(200, body: #"{"request_id":"req-1","status":"COMPLETED"}"#),
+        ]
+        routes.cancel = [Stub(409, body: #"{"request_id":"req-1","status":"ALREADY_COMPLETED"}"#)]
+        installStub(routes, log: log)
+        defer { TestURLProtocol.uninstall() }
+
+        let outcome = try await makeModels().subscribe(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
+        guard case .completed(let result) = outcome else {
+            Issue.record("expected the completed result")
+            return
+        }
+        #expect(result.output["images"][0]["url"].stringValue == "https://cdn.example.test/a.png")
+        #expect(log.matching("/cancel").count == 1)
+    }
+
     @Test("subscribe: a failing best-effort cancel never masks the timeout it is cleaning up after")
     func subscribe_cancel_failure_does_not_mask_the_timeout() async throws {
         let log = RequestLog()
@@ -1027,8 +1076,13 @@ struct RouterQueueTests {
         do {
             _ = try await makeModels().subscribe(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
             Issue.record("expected a throw")
-        } catch {
-            Self.expectTimeout(error)
+        } catch ComfyError.routerSubscriptionTimeout(let handle, let failure) {
+            #expect(handle.requestId == "req-1")
+            guard case let ComfyError.router(routerError) = failure else {
+                Issue.record("expected the Router cancellation error")
+                return
+            }
+            #expect(routerError.httpStatus == 500)
         }
         #expect(log.matching("/cancel").count == 1)
     }
@@ -1042,7 +1096,7 @@ struct RouterQueueTests {
         defer { TestURLProtocol.uninstall() }
 
         let models = makeModels()
-        let task = Task { () -> RouterRunResult in
+        let task = Task { () -> RouterSubscriptionOutcome in
             try await models.subscribe(Self.modelId, input: ["prompt": "a cat"], timeout: 30)
         }
         // Long enough for the submit and the first poll to land, short enough to be inside the
@@ -1197,8 +1251,12 @@ struct RouterQueueTests {
         installStub(routes, log: log)
         defer { TestURLProtocol.uninstall() }
 
-        let result = try await makeModels().subscribe(Self.modelId, input: ["prompt": "a cat"])
+        let outcome = try await makeModels().subscribe(Self.modelId, input: ["prompt": "a cat"])
 
+        guard case let .completed(result) = outcome else {
+            Issue.record("expected a completed subscription")
+            return
+        }
         #expect(result.output["images"][0]["url"].stringValue == "https://cdn.example.test/a.png")
         #expect(log.matching("/status").count == 2)
         #expect(log.matching("/cancel").isEmpty)

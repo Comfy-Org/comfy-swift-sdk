@@ -335,10 +335,8 @@ extension RouterTransport {
             path: path,
             requestId: encodedRequestId
         )
-        // `400` is admitted as a SUCCESS status here, and only here, so the body below can tell
-        // the contract's `ALREADY_COMPLETED` — an outcome, not a failure — apart from an
-        // ordinary `400`. Anything the body does not name is re-thrown as the Router error it
-        // is, so widening the accepted set does not widen what is reported as success.
+        // Parse just the typed cancellation outcomes. Preserve the legacy
+        // terminal response while deployments use the current 409 contract.
         let response = try await execute(deadline: deadline) { attempts in
             try await self.perform(
                 url: url,
@@ -348,7 +346,7 @@ extension RouterTransport {
                 deadline: deadline,
                 attempts: attempts,
                 maximumAttempts: maximumAttempts,
-                isSuccess: { $0 == 202 || $0 == 400 }
+                isSuccess: { $0 == 202 || $0 == 400 || $0 == 409 }
             )
         }
 
@@ -357,6 +355,9 @@ extension RouterTransport {
         let root = RouterErrorMapping.jsonObject(from: response.data)
         let reported = root?["status"].stringValue ?? root?["detail"].stringValue
         if reported?.uppercased() == "ALREADY_COMPLETED" { return .alreadyCompleted }
+        if response.http.statusCode == 409 && root?["status"].stringValue == "IN_FLIGHT" {
+            return .inFlight
+        }
 
         throw ComfyError.router(
             RouterErrorMapping.routerError(
@@ -368,34 +369,19 @@ extension RouterTransport {
         )
     }
 
-    /// One cancel, sent once, bounded short, and allowed to fail silently.
-    ///
-    /// Issued by ``subscribe(path:body:idempotencyKey:timeout:onQueueUpdate:)`` when its own
-    /// deadline elapses or the calling task is cancelled. Two properties matter and neither is
-    /// incidental:
-    ///
-    /// - **It runs detached.** A task cancellation makes every `await` in the current task throw
-    ///   at once, so a cancel issued inline on that path would never reach the wire — which is
-    ///   the only path where it matters most.
-    /// - **Its failure is swallowed.** The caller is already throwing `.timeout` or
-    ///   `.cancelled`; replacing that with a network error from the cleanup would report the
-    ///   wrong thing and lose the one the caller can act on.
-    /// - Note: The detached task calls back into this actor while `subscribe` — also on this
-    ///   actor — is awaiting it. That is safe because Swift actors are **reentrant**: awaiting
-    ///   `task.result` releases the actor, so the cancel can enter and run. It is the one
-    ///   non-obvious thing about this function, and it is why the await is on `result` rather
-    ///   than the work being done inline.
-    internal func bestEffortCancel(path: ModelPath, encodedRequestId: String) async {
+    /// Send one bounded cancellation on a detached task so a caller abort
+    /// cannot stop the cleanup before it reaches the server.
+    internal func cancelAfterWait(path: ModelPath, encodedRequestId: String) async -> Result<RouterCancelOutcome, Error> {
         let task = Task.detached { [self] in
             let deadline = ContinuousClock.now.advanced(by: .seconds(Self.bestEffortCancelTimeout))
-            _ = try? await cancelRequest(
+            return try await cancelRequest(
                 path: path,
                 encodedRequestId: encodedRequestId,
                 deadline: deadline,
                 maximumAttempts: 1
             )
         }
-        _ = await task.result
+        return await task.result
     }
 
     // MARK: - Polling
@@ -726,11 +712,12 @@ extension RouterTransport {
     /// Submit, poll, collect — the queued equivalent of one `run` call.
     internal func subscribe(
         path: ModelPath,
+        model: String,
         body: Data,
         idempotencyKey: String,
         timeout: TimeInterval,
         onQueueUpdate: (@Sendable (RouterRequestStatus) -> Void)?
-    ) async throws -> RouterRunResult {
+    ) async throws -> RouterSubscriptionOutcome {
         try Self.validateTimeout(timeout)
         // ONE deadline for the whole call, taken once and spent from — the submit, the polls,
         // their own re-sends, the pauses between them and the result fetch all draw on it. Same
@@ -764,7 +751,7 @@ extension RouterTransport {
                 throwsOnCompletionFailure: true,
                 onEvent: onQueueUpdate
             )
-            return try await requestResult(
+            return .completed(try await requestResult(
                 path: path,
                 encodedRequestId: acknowledgement.encodedRequestId,
                 idempotencyKey: idempotencyKey,
@@ -779,20 +766,38 @@ extension RouterTransport {
                     deadline,
                     ContinuousClock.now.advanced(by: .seconds(Self.resultFetchMinimumBudget))
                 )
-            )
+            ))
         } catch {
             // ONLY the two outcomes where the caller is walking away from a request that is
             // still running. Every other failure — a provider error, a content refusal, a
             // cancellation that already took effect — is terminal server-side, so cancelling it
             // would be a pointless round trip on the way out.
             switch error as? ComfyError {
-            case .timeout, .cancelled:
-                await bestEffortCancel(path: path, encodedRequestId: acknowledgement.encodedRequestId)
+            case .timeout:
+                let handle = RouterRequestHandle(
+                    requestId: acknowledgement.requestId,
+                    model: model,
+                    queuePosition: acknowledgement.queuePosition,
+                    idempotencyKey: idempotencyKey,
+                    path: path,
+                    encodedRequestId: acknowledgement.encodedRequestId,
+                    transport: self
+                )
+                switch await cancelAfterWait(path: path, encodedRequestId: acknowledgement.encodedRequestId) {
+                case .success(.inFlight):
+                    return .detached(handle)
+                case .success(.alreadyCompleted):
+                    return .completed(try await handle.result(timeout: 0))
+                case .failure(let cancellationError):
+                    throw ComfyError.routerSubscriptionTimeout(handle: handle, cancellationError: cancellationError)
+                case .success(.cancellationRequested):
+                    break
+                }
+            case .cancelled:
+                _ = await cancelAfterWait(path: path, encodedRequestId: acknowledgement.encodedRequestId)
             default:
                 break
             }
-            // Rethrown untouched. The cancel is cleanup; its own outcome is never the answer the
-            // caller gets, which is why `bestEffortCancel` cannot throw at all.
             throw error
         }
     }
