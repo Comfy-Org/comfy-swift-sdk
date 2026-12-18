@@ -291,17 +291,22 @@ There is **no client-side flag**. The gate is server-side: outside the preview, 
 ### `subscribe` — submit, wait, collect, in one call
 
 ```swift
-let result = try await client.models.subscribe(
+let outcome = try await client.models.subscribeDetaching(
     "bfl/flux-2-pro",
     input: ["prompt": "a cat"],
     onQueueUpdate: { update in
         print(update.state.rawValue, update.queuePosition ?? 0)
     }
 )
-print("Image URL:", result.output["images"][0]["url"].stringValue ?? "")
+switch outcome {
+case .completed(let result):
+    print("Image URL:", result.output["images"][0]["url"].stringValue ?? "")
+case .detached(let handle):
+    myDatabase.save(model: handle.model, requestId: handle.requestId)
+}
 ```
 
-It returns the same `RouterRunResult` that `run` does. `timeout:` bounds the **whole** wait — the submit, the poll requests, their re-sends, the pauses between them and the result fetch — as a real wall-clock stop on a monotonic clock, not an idle timeout. It defaults to `RouterModels.defaultTimeout` (660 s).
+A completed subscription contains the same `RouterRunResult` as `run`. A detached subscription contains the handle you can use to collect the result later via `handle.result()`. `timeout:` bounds the **whole** wait — the submit, the poll requests, their re-sends, the pauses between them and the result fetch — as a real wall-clock stop on a monotonic clock, not an idle timeout. It defaults to `RouterModels.defaultTimeout` (660 s).
 
 ### `submit` — get a handle back immediately
 
@@ -358,9 +363,11 @@ Every terminal outcome reads `COMPLETED` on the status route — a provider fail
 
 `handle.cancel()` returns `.cancellationRequested` (`202`) or `.alreadyCompleted` (`409` or legacy `400`). If the request is already marked for dispatch, it throws `ComfyError.unknown` wrapping a `RouterRequestDetached` with the handle. Use `status()` to confirm the final outcome.
 
-### Giving up cancels, best-effort
+### What happens when the wait ends
 
-When `subscribe`'s `timeout` elapses, or you cancel the calling `Task`, the SDK issues **one** cancel for the queued request — sent once, no retries, bounded to a few seconds — and then throws `ComfyError.timeout` or `ComfyError.cancelled`. The cancel is cleanup: its own failure never replaces the error you are being handed, and the request may still complete and be charged.
+When the wait times out, the SDK makes one cancellation attempt. `subscribe` throws `ComfyError.timeout`. `subscribeDetaching` tries to collect a verified terminal result within the cleanup budget. It returns the original handle if collection fails, the request is still running, or cancellation was accepted. If the cancellation fails, `subscribeDetaching` throws `ComfyError.unknown` wrapping a `RouterRequestDetached` with the handle and the cancellation error.
+
+Cancelling the calling `Task` still sends one best-effort cancellation and throws `ComfyError.cancelled`. Use `submit` to save the request handle before waiting if you need to recover it after cancelling the calling task.
 
 A budget that ran out while the *polls themselves* were failing is the one case that does not cancel: it throws the poll failure rather than `ComfyError.timeout`, and asking the server to abandon a generation that is probably fine, over a link that is evidently down, is not cleanup worth doing. Call `handle.cancel()` yourself if you want it.
 

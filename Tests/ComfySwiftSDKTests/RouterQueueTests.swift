@@ -117,7 +117,9 @@ struct RouterQueueTests {
     /// Installs a route-dispatching stub. Each route's last entry repeats if more requests
     /// arrive than were scripted, so an over-sending test fails on its count assertion with the
     /// extra requests visible rather than on an opaque `badURL`.
-    private func installStub(_ routes: Routes, log: RequestLog) {
+    private func installStub(
+        _ routes: Routes, log: RequestLog, onCancel: (@Sendable () -> Void)? = nil
+    ) {
         TestURLProtocol.install { request in
             log.record(request)
             let path = request.url?.path ?? ""
@@ -132,6 +134,7 @@ struct RouterQueueTests {
                 scripted = routes.status
                 index = log.matching("/status").count - 1
             } else if path.hasSuffix("/cancel") {
+                onCancel?()
                 scripted = routes.cancel
                 index = log.matching("/cancel").count - 1
             } else {
@@ -933,7 +936,7 @@ struct RouterQueueTests {
         defer { TestURLProtocol.uninstall() }
 
         let updates = UpdateLog()
-        let result = try await makeModels().subscribe(
+        let result: RouterRunResult = try await makeModels().subscribe(
             Self.modelId,
             input: ["prompt": "a cat"],
             onQueueUpdate: { updates.append($0) },
@@ -1096,8 +1099,299 @@ struct RouterQueueTests {
         #expect(log.entries.last?.url?.absoluteString == Self.cancelURL)
     }
 
-    @Test("subscribe: a failing best-effort cancel never masks the timeout it is cleaning up after")
-    func subscribe_cancel_failure_does_not_mask_the_timeout() async throws {
+    @Test("subscribeDetaching: accepted cancellation returns the handle for verification")
+    func subscribe_detach_keeps_handle_after_cancellation_acceptance() async throws {
+        var routes = Routes()
+        routes.status = [
+            Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
+        ]
+        installStub(routes, log: RequestLog())
+        defer { TestURLProtocol.uninstall() }
+
+        let outcome = try await makeModels().subscribeDetaching(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
+        guard case .detached(let handle) = outcome else {
+            Issue.record("expected the original request handle")
+            return
+        }
+        #expect(handle.requestId == "req-1")
+    }
+
+    @Test("subscribe: a refused cancellation returns the original handle")
+    func subscribe_detaches_in_flight_request() async throws {
+        let log = RequestLog()
+        var routes = Routes()
+        routes.status = [
+            Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
+            Stub(200, body: #"{"request_id":"req-1","status":"COMPLETED"}"#),
+        ]
+        routes.cancel = [Stub(422, body: #"{"request_id":"req-1","status":"IN_FLIGHT"}"#)]
+        installStub(routes, log: log)
+        defer { TestURLProtocol.uninstall() }
+
+        let outcome = try await makeModels().subscribeDetaching(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
+        guard case .detached(let handle) = outcome else {
+            Issue.record("expected an in-flight request handle")
+            return
+        }
+        #expect(handle.requestId == "req-1")
+        #expect(handle.model == Self.modelId)
+        let result = try await handle.result(timeout: 0)
+        #expect(result.output["images"][0]["url"].stringValue == "https://cdn.example.test/a.png")
+        #expect(log.matching("/cancel").count == 1)
+    }
+
+    @Test("subscribe: the existing method still throws its original timeout")
+    func subscribe_preserves_timeout_after_cancel_refusal() async throws {
+        var routes = Routes()
+        routes.status = [
+            Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
+        ]
+        routes.cancel = [Stub(422, body: #"{"request_id":"req-1","status":"IN_FLIGHT"}"#)]
+        installStub(routes, log: RequestLog())
+        defer { TestURLProtocol.uninstall() }
+
+        do {
+            _ = try await makeModels().subscribe(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
+            Issue.record("expected a timeout")
+        } catch {
+            Self.expectTimeout(error)
+        }
+    }
+
+    @Test("subscribeDetaching: a terminal cancellation response collects the completed result")
+    func subscribe_collects_after_terminal_cancel_response() async throws {
+        let log = RequestLog()
+        var routes = Routes()
+        routes.status = [
+            Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
+            Stub(200, body: #"{"request_id":"req-1","status":"COMPLETED"}"#),
+        ]
+        routes.cancel = [Stub(409, body: #"{"request_id":"req-1","status":"ALREADY_COMPLETED","error":null,"error_type":null}"#)]
+        installStub(routes, log: log)
+        defer { TestURLProtocol.uninstall() }
+
+        let outcome = try await makeModels().subscribeDetaching(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
+        guard case .completed(let result) = outcome else {
+            Issue.record("expected the completed result")
+            return
+        }
+        #expect(result.output["images"][0]["url"].stringValue == "https://cdn.example.test/a.png")
+        #expect(log.matching("/status").count == 2)
+        #expect(log.matching("/cancel").count == 1)
+        #expect(log.entries.last?.url?.path.hasSuffix("/requests/req-1") == true)
+    }
+
+    @Test("subscribeDetaching: a failed terminal collection preserves the original handle")
+    func subscribe_keeps_handle_when_terminal_collection_fails() async throws {
+        let log = RequestLog()
+        var routes = Routes()
+        routes.status = [
+            Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
+            Stub(200, body: #"{"request_id":"req-1","status":"COMPLETED"}"#),
+        ]
+        routes.cancel = [Stub(409, body: #"{"request_id":"req-1","status":"ALREADY_COMPLETED"}"#)]
+        routes.result = [
+            Stub(404, body: #"{"error_type":"request_not_found"}"#),
+            Stub(200, body: #"{"images":[{"url":"https://cdn.example.test/a.png"}]}"#),
+        ]
+        installStub(routes, log: log)
+        defer { TestURLProtocol.uninstall() }
+
+        let outcome = try await makeModels().subscribeDetaching(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
+        guard case .detached(let handle) = outcome else {
+            Issue.record("expected the original request handle")
+            return
+        }
+        #expect(handle.requestId == "req-1")
+        #expect(log.entries.last?.url?.path.hasSuffix("/requests/req-1") == true)
+        let result = try await handle.result(timeout: 0)
+        #expect(result.output["images"][0]["url"].stringValue == "https://cdn.example.test/a.png")
+        #expect(log.matching("/cancel").count == 1)
+    }
+
+    @Test("subscribeDetaching: terminal failure preserves the handle without fetching output")
+    func subscribe_does_not_collect_failed_terminal_status() async throws {
+        let log = RequestLog()
+        var routes = Routes()
+        routes.status = [
+            Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
+            Stub(200, body: #"{"request_id":"req-1","status":"COMPLETED","error_type":"provider_error"}"#),
+        ]
+        routes.cancel = [Stub(409, body: #"{"request_id":"req-1","status":"ALREADY_COMPLETED"}"#)]
+        installStub(routes, log: log)
+        defer { TestURLProtocol.uninstall() }
+
+        let updates = UpdateLog()
+        let outcome = try await makeModels().subscribeDetaching(
+            Self.modelId, input: ["prompt": "a cat"], onQueueUpdate: { updates.append($0) }, timeout: 1
+        )
+        guard case .detached(let handle) = outcome else {
+            Issue.record("expected the original request handle")
+            return
+        }
+        #expect(handle.requestId == "req-1")
+        #expect(log.matching("/status").count == 2)
+        #expect(log.matching("/requests/req-1").isEmpty)
+        #expect(updates.observations == ["IN_QUEUE@-", "IN_PROGRESS@-", "COMPLETED@-"])
+        #expect(updates.events.last?.errorType == .providerError)
+    }
+
+    @Test("subscribeDetaching: mismatched terminal status preserves the original handle")
+    func subscribe_does_not_collect_unverified_terminal_status() async throws {
+        let log = RequestLog()
+        var routes = Routes()
+        routes.status = [
+            Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
+            Stub(200, body: #"{"request_id":"different-request","status":"COMPLETED"}"#),
+        ]
+        routes.cancel = [Stub(409, body: #"{"request_id":"req-1","status":"ALREADY_COMPLETED"}"#)]
+        installStub(routes, log: log)
+        defer { TestURLProtocol.uninstall() }
+
+        let outcome = try await makeModels().subscribeDetaching(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
+        guard case .detached(let handle) = outcome else {
+            Issue.record("expected the original request handle")
+            return
+        }
+        #expect(handle.requestId == "req-1")
+        #expect(log.matching("/requests/req-1").isEmpty)
+    }
+
+    @Test("subscribeDetaching: a blocked OAuth refresh cannot hold the recovered handle")
+    func subscribe_keeps_handle_when_recovery_refresh_blocks() async throws {
+        let log = RequestLog()
+        var routes = Routes()
+        routes.status = [
+            Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
+            Stub(200, body: #"{"request_id":"req-1","status":"COMPLETED"}"#),
+        ]
+        routes.cancel = [Stub(409, body: #"{"request_id":"req-1","status":"ALREADY_COMPLETED"}"#)]
+        routes.result = [Stub(401, headers: ["X-Comfy-Error-Type": "unauthorized"], body: #"{"detail":"unauthorized"}"#)]
+        installStub(routes, log: log)
+        defer { TestURLProtocol.uninstall() }
+
+        let (refreshWait, unblockRefresh) = AsyncStream<Void>.makeStream()
+        let watchdog = Task {
+            try? await Task.sleep(for: .seconds(9))
+            unblockRefresh.finish()
+        }
+        defer {
+            watchdog.cancel()
+            unblockRefresh.finish()
+        }
+        let credential = ComfyCredential.oauthRefreshable(
+            tokenProvider: { "access-token" },
+            refreshProvider: {
+                for await _ in refreshWait {}
+                throw ComfyError.authExpired
+            },
+            tokenStore: { _ in },
+            expiryProvider: { Date().addingTimeInterval(3600) }
+        )
+        let start = ContinuousClock.now
+        let outcome = try await makeModels(credential: credential)
+            .subscribeDetaching(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
+        guard case .detached(let handle) = outcome else {
+            Issue.record("expected the original request handle")
+            return
+        }
+        #expect(handle.requestId == "req-1")
+        #expect(start.duration(to: .now) < .seconds(8))
+        #expect(log.matching("/requests/req-1").count == 1)
+    }
+
+    @Test("subscribe: a cancellation refusal for another request preserves the timeout")
+    func subscribe_rejects_cancel_response_for_another_request() async throws {
+        var routes = Routes()
+        routes.status = [
+            Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
+        ]
+        routes.cancel = [Stub(422, body: #"{"request_id":"another-request","status":"IN_FLIGHT"}"#)]
+        installStub(routes, log: RequestLog())
+        defer { TestURLProtocol.uninstall() }
+
+        do {
+            _ = try await makeModels().subscribeDetaching(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
+            Issue.record("expected a timeout")
+        } catch ComfyError.unknown(let detached as RouterRequestDetached) {
+            #expect(detached.handle.requestId == "req-1")
+            guard let failure = detached.cancellationError,
+                  case let ComfyError.router(routerError) = failure else {
+                Issue.record("expected the Router cancellation error")
+                return
+            }
+            #expect(routerError.httpStatus == 422)
+        }
+    }
+
+    @Test("subscribe: an unverified legacy 400 does not recover")
+    func subscribe_does_not_collect_after_legacy_cancel_response() async throws {
+        let log = RequestLog()
+        var routes = Routes()
+        routes.status = [
+            Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
+            Stub(200, body: #"{"request_id":"req-1","status":"COMPLETED"}"#),
+        ]
+        routes.cancel = [Stub(400, body: #"{"detail":"ALREADY_COMPLETED"}"#)]
+        installStub(routes, log: log)
+        defer { TestURLProtocol.uninstall() }
+
+        do {
+            _ = try await makeModels().subscribeDetaching(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
+            Issue.record("expected a timeout with the failed cancellation")
+        } catch ComfyError.unknown(let detached as RouterRequestDetached) {
+            #expect(detached.handle.requestId == "req-1")
+            #expect(detached.cancellationError != nil)
+        }
+        #expect(log.matching("/status").count == 1)
+    }
+
+    @Test("subscribe: abort during timeout cancellation still throws cancelled")
+    func subscribe_honours_cancellation_while_cleanup_is_in_progress() async throws {
+        let log = RequestLog()
+        var routes = Routes()
+        routes.status = [
+            Stub(200, headers: ["Retry-After": "30"], body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#),
+        ]
+        routes.cancel = [Stub(422, body: #"{"request_id":"req-1","status":"IN_FLIGHT"}"#)]
+        let (started, signal) = AsyncStream<Bool>.makeStream()
+        let release = DispatchSemaphore(value: 0)
+        installStub(routes, log: log) {
+            signal.yield(true)
+            signal.finish()
+            _ = release.wait(timeout: .now() + 5)
+        }
+        let bound = Task {
+            try? await Task.sleep(for: .seconds(5))
+            signal.finish()
+        }
+        defer {
+            release.signal()
+            bound.cancel()
+            TestURLProtocol.uninstall()
+        }
+
+        let models = makeModels()
+        let task = Task {
+            try await models.subscribeDetaching(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
+        }
+        var observed = started.makeAsyncIterator()
+        let startedCleanup = await observed.next()
+        try #require(startedCleanup == true)
+        task.cancel()
+        release.signal()
+
+        do {
+            _ = try await task.value
+            Issue.record("expected caller cancellation")
+        } catch {
+            Self.expectCancelled(error)
+        }
+        #expect(log.matching("/cancel").count == 1)
+    }
+
+    @Test("subscribeDetaching: failed cancellation keeps the handle and redacts its key")
+    func subscribe_detach_keeps_failed_cancel_handle() async throws {
         let log = RequestLog()
         var routes = Routes()
         routes.status = [Stub(200, body: #"{"request_id":"req-1","status":"IN_PROGRESS"}"#)]
@@ -1106,10 +1400,22 @@ struct RouterQueueTests {
         defer { TestURLProtocol.uninstall() }
 
         do {
-            _ = try await makeModels().subscribe(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
+            _ = try await makeModels().subscribeDetaching(
+                Self.modelId, input: ["prompt": "a cat"], timeout: 1,
+                idempotencyKey: "test-key-to-redact"
+            )
             Issue.record("expected a throw")
-        } catch {
-            Self.expectTimeout(error)
+        } catch ComfyError.unknown(let detached as RouterRequestDetached) {
+            #expect(detached.handle.requestId == "req-1")
+            #expect(!String(describing: detached).contains("test-key-to-redact"))
+            #expect(!String(reflecting: detached).contains("test-key-to-redact"))
+            #expect(!String(describing: ComfyError.unknown(underlying: detached)).contains("test-key-to-redact"))
+            guard let failure = detached.cancellationError,
+                  case let ComfyError.router(routerError) = failure else {
+                Issue.record("expected the Router cancellation error")
+                return
+            }
+            #expect(routerError.httpStatus == 500)
         }
         #expect(log.matching("/cancel").count == 1)
     }

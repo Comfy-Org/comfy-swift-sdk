@@ -113,6 +113,13 @@ public enum RouterCancelOutcome: Sendable, Equatable {
     case alreadyCompleted
 }
 
+/// The result of waiting for a queued Router request through subscribe.
+public enum RouterSubscriptionOutcome: Sendable {
+    case completed(RouterRunResult)
+    /// Keep the handle to collect the result or check whether cancellation took effect.
+    case detached(RouterRequestHandle)
+}
+
 /// Router may still finish this request. Use the original handle to collect it.
 public struct RouterRequestDetached: Error, Sendable, CustomStringConvertible, CustomDebugStringConvertible {
     public let handle: RouterRequestHandle
