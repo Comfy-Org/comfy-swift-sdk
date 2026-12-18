@@ -897,10 +897,9 @@ extension RouterTransport {
                                 requiresMatchingRequestId: true
                             )
                         }
-                        guard terminal.state.isTerminal, terminal.errorType == nil else {
-                            return .detached(handle)
-                        }
+                        guard terminal.state.isTerminal else { return .detached(handle) }
                         if !observedTerminal { onQueueUpdate?(terminal) }
+                        guard terminal.errorType == nil else { return .detached(handle) }
                         return .completed(try await Self.withRecoveryDeadline(recoveryDeadline) {
                             try await self.requestResult(
                                 path: path,

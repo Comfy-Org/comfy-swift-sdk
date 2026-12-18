@@ -1221,7 +1221,10 @@ struct RouterQueueTests {
         installStub(routes, log: log)
         defer { TestURLProtocol.uninstall() }
 
-        let outcome = try await makeModels().subscribeDetaching(Self.modelId, input: ["prompt": "a cat"], timeout: 1)
+        let updates = UpdateLog()
+        let outcome = try await makeModels().subscribeDetaching(
+            Self.modelId, input: ["prompt": "a cat"], onQueueUpdate: { updates.append($0) }, timeout: 1
+        )
         guard case .detached(let handle) = outcome else {
             Issue.record("expected the original request handle")
             return
@@ -1229,6 +1232,8 @@ struct RouterQueueTests {
         #expect(handle.requestId == "req-1")
         #expect(log.matching("/status").count == 2)
         #expect(log.matching("/requests/req-1").isEmpty)
+        #expect(updates.observations == ["IN_QUEUE@-", "IN_PROGRESS@-", "COMPLETED@-"])
+        #expect(updates.events.last?.errorType == .providerError)
     }
 
     @Test("subscribeDetaching: mismatched terminal status preserves the original handle")
