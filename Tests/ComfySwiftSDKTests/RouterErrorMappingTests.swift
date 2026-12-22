@@ -8,7 +8,7 @@
 //    1. `RouterErrorType`'s wire vocabulary — every value the vendored spec
 //       (`spec/router-openapi.yaml`) declares round-trips, an undeclared value
 //       degrades to `.unknown` instead of failing, and `known` is the spec's
-//       twenty-five values in the spec's declaration order.
+//       twenty-six values in the spec's declaration order.
 //    2. `RouterErrorMapping.routerError(status:headers:body:idempotencyKey:)` —
 //       the pure classification of one HTTP response into a `RouterError`:
 //       header-over-body-over-status precedence, the `422` `detail[]` parse,
@@ -28,7 +28,7 @@ import Foundation
 @Suite("RouterError — wire vocabulary and response classification")
 struct RouterErrorMappingTests {
 
-    /// The spec's twenty-five buckets in declaration order, which interleaves the
+    /// The spec's twenty-six buckets in declaration order, which interleaves the
     /// request and transport tiers. Written out literally
     /// rather than derived from `RouterErrorType.known` so this file is an
     /// independent statement of the contract; deriving it would make the order
@@ -58,7 +58,8 @@ struct RouterErrorMappingTests {
         "result_expired",
         "byok_credential_rejected",
         "no_output",
-        "persist_outputs_forbidden"
+        "persist_outputs_forbidden",
+        "persist_outputs_save_failed"
     ]
 
     private static func makeError(
@@ -92,7 +93,7 @@ struct RouterErrorMappingTests {
     }
 
     @Test func known_is_the_spec_set_in_spec_order() {
-        #expect(RouterErrorType.known.count == 25)
+        #expect(RouterErrorType.known.count == 26)
         #expect(RouterErrorType.known.map(\.rawValue) == Self.specOrder)
     }
 
@@ -107,7 +108,8 @@ struct RouterErrorMappingTests {
             .concurrencyLimitExceeded, .clientDisconnected, .internalError,
             .deadlineExceeded, .notEnabled, .serviceUnavailable, .rateLimited,
             .cancelled, .queueTimeout, .requestNotFound, .queueBacklogFull,
-            .resultExpired, .byokCredentialRejected, .noOutput, .persistOutputsForbidden
+            .resultExpired, .byokCredentialRejected, .noOutput, .persistOutputsForbidden,
+            .persistOutputsSaveFailed
         ]
         #expect(named == RouterErrorType.known)
         for bucket in named {
