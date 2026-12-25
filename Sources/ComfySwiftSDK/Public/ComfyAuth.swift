@@ -120,6 +120,12 @@ public enum ComfyAuth {
     /// - the expiry provider reports when the access token lapses, so the SDK can refresh
     ///   proactively.
     ///
+    /// The client follows the store, so a call made after a new sign-in is saved uses that sign-in.
+    /// A request already in progress stays with the sign-in it started under: if it gets a `401` and
+    /// the retry finds a newer sign-in in `store`, it throws ``ComfyError/cancelled`` rather than
+    /// being sent again as the new one. Signing in again as the same user also counts as a new
+    /// sign-in.
+    ///
     /// - Parameters:
     ///   - store: The token store to restore from and write refreshes back to.
     ///   - config: The OAuth client config the stored tokens were minted under; its

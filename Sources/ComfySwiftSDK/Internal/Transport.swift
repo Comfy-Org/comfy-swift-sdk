@@ -18,7 +18,11 @@ internal actor Transport {
         return false
     }
 
+    /// The running refresh, shared by every caller on the same sign-in. Cleared by the task itself.
     private var pendingRefreshTask: Task<OAuthTokenResponse, Error>?
+
+    /// The sign-in `pendingRefreshTask` was started for; `nil` when unknown or none is running.
+    private var refreshSignIn: String?
 
     private let proactiveRefreshMargin: TimeInterval = 60.0
 
@@ -36,23 +40,62 @@ internal actor Transport {
         self.projectId = projectId
     }
 
+    /// The sign-in the stored access token belongs to, or `nil` when it cannot be told.
+    private func currentSignIn() async -> String? {
+        guard case .oauthRefreshable(let tokenProvider, _, _, _) = credential else { return nil }
+        return (try? await tokenProvider()).flatMap(SignInID.of)
+    }
+
+    /// Waits for a running refresh that belongs to a different sign-in than `signIn`, ignoring how
+    /// it ends, and returns `true` so the caller re-reads its state. Returns `false`, without
+    /// suspending, when there is none: the caller may then go straight on to `performRefresh`.
+    ///
+    /// Cancelling the waiting task does not cut the wait short; it throws ``ComfyError/cancelled``
+    /// once the refresh ends.
+    private func waitOutForeignRefresh(_ signIn: String?) async throws -> Bool {
+        guard let existing = pendingRefreshTask, SignInID.differ(refreshSignIn, signIn) else {
+            return false
+        }
+        _ = try? await existing.value
+        guard !Task.isCancelled else { throw ComfyError.cancelled }
+        return true
+    }
+
+    /// Joins the running refresh, or starts one, on behalf of a call on `signIn`.
+    ///
+    /// Call it right after `waitOutForeignRefresh` returns `false`, so it never joins a refresh for
+    /// another sign-in. Throws ``ComfyError/cancelled`` if the new tokens belong to a different
+    /// sign-in, which happens when one lands before the refresh reads the stored refresh token.
     private func performRefresh(
+        for signIn: String?,
         refreshProvider: @escaping OAuthRefreshProvider,
         tokenStore: @escaping OAuthTokenStore
     ) async throws -> OAuthTokenResponse {
+        let task: Task<OAuthTokenResponse, Error>
         if let existing = pendingRefreshTask {
-            return try await existing.value
+            task = existing
+        } else {
+            task = Task<OAuthTokenResponse, Error> {
+                // Cleared here, not by the caller that started it: a waiter can resume before that
+                // caller does, and would otherwise find a finished task still marked as running.
+                defer {
+                    pendingRefreshTask = nil
+                    refreshSignIn = nil
+                }
+                let executor = OAuthTokenRefreshExecutor(session: self.session)
+                let refreshToken = try await refreshProvider()
+                let newTokens = try await executor.refresh(using: refreshToken, config: self.oauthConfig)
+                try await tokenStore(newTokens)
+                return newTokens
+            }
+            pendingRefreshTask = task
+            refreshSignIn = signIn
         }
-        let task = Task<OAuthTokenResponse, Error> {
-            let executor = OAuthTokenRefreshExecutor(session: self.session)
-            let refreshToken = try await refreshProvider()
-            let newTokens = try await executor.refresh(using: refreshToken, config: self.oauthConfig)
-            try await tokenStore(newTokens)
-            return newTokens
+        let tokens = try await task.value
+        guard !SignInID.differ(signIn, SignInID.of(tokens.accessToken)) else {
+            throw ComfyError.cancelled
         }
-        pendingRefreshTask = task
-        defer { pendingRefreshTask = nil }
-        return try await task.value
+        return tokens
     }
 
     private func refreshIfNearExpiry(
@@ -60,10 +103,16 @@ internal actor Transport {
         tokenStore: @escaping OAuthTokenStore,
         expiryProvider: OAuthExpiryProvider
     ) async throws -> String? {
-        let expiry = try expiryProvider()
-        let needsRefresh = expiry.map { $0.timeIntervalSinceNow < proactiveRefreshMargin } ?? true
-        guard needsRefresh else { return nil }
+        var signIn: String?
+        repeat {
+            // Re-read each time round: the refresh just waited out may have updated the expiry.
+            let expiry = try expiryProvider()
+            let needsRefresh = expiry.map { $0.timeIntervalSinceNow < proactiveRefreshMargin } ?? true
+            guard needsRefresh else { return nil }
+            signIn = await currentSignIn()
+        } while try await waitOutForeignRefresh(signIn)
         let newTokens = try await performRefresh(
+            for: signIn,
             refreshProvider: refreshProvider,
             tokenStore: tokenStore
         )
@@ -76,6 +125,11 @@ internal actor Transport {
     /// and one re-send. A second `authInvalid` after that refresh surfaces
     /// ``ComfyError/authExpired`` rather than looping.
     ///
+    /// The call stays with the sign-in its first authorized request used. If the user has signed in
+    /// again by the time a `401` is retried, it throws ``ComfyError/cancelled`` instead of
+    /// refreshing or re-sending as the new sign-in. Tokens whose sign-in cannot be read count as
+    /// the same one.
+    ///
     /// `internal` rather than `private` so `RouterTransport` reuses this one implementation
     /// instead of carrying a second copy of the refresh-once-then-give-up rule. Every caller
     /// must throw `.authInvalid` from *inside* `perform` for the retry to engage.
@@ -85,12 +139,23 @@ internal actor Transport {
         guard case .oauthRefreshable(_, let refreshProvider, let tokenStore, _) = credential else {
             return try await perform()
         }
+        let scope = SignInScope()
         do {
-            return try await perform()
+            return try await SignInScope.$current.withValue(scope) { try await perform() }
         } catch ComfyError.authInvalid {
-            _ = try await performRefresh(refreshProvider: refreshProvider, tokenStore: tokenStore)
+            repeat {
+                guard !SignInID.differ(scope.signIn, await currentSignIn()) else {
+                    throw ComfyError.cancelled
+                }
+            } while try await waitOutForeignRefresh(scope.signIn)
+            _ = try await performRefresh(
+                for: scope.signIn,
+                refreshProvider: refreshProvider,
+                tokenStore: tokenStore
+            )
             do {
-                return try await perform()
+                // Same scope, so `applyAuth` refuses a sign-in that landed after the refresh.
+                return try await SignInScope.$current.withValue(scope) { try await perform() }
             } catch ComfyError.authInvalid {
                 throw ComfyError.authExpired
             }
@@ -105,6 +170,8 @@ internal actor Transport {
     /// ``ComfyCredential/oauthRefreshable(tokenProvider:refreshProvider:tokenStore:expiryProvider:)``
     /// mode this is also where the *proactive* refresh fires, so a token inside the 60-second
     /// expiry margin is renewed before the request goes out rather than after it comes back 401.
+    /// Inside `withAuthRetry` it throws ``ComfyError/cancelled``, leaving `request` unstamped, when
+    /// the token belongs to a different sign-in than the call's earlier requests.
     ///
     /// `internal` rather than `private` so `RouterTransport` injects credentials through this
     /// one implementation; duplicating it there would fork the proactive-refresh rule.
@@ -128,6 +195,7 @@ internal actor Transport {
                 if let freshToken { return freshToken }
                 return try await tokenProvider()
             }
+            try SignInScope.current?.check(token)
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
             return token
         }

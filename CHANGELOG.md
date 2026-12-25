@@ -44,4 +44,13 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
 - `RouterRequestStatus` has a log-safe `description` that reports whether `upstreamDetail` is
   present without printing it.
 
+### Fixed
+
+- With a refreshable OAuth client, a new sign-in no longer mixes with requests already in progress.
+  A call made after the new sign-in no longer joins the previous sign-in's token refresh, so it is not
+  sent with the old access token and does not get the old sign-in's `ComfyError.authExpired`. A request
+  that gets a `401` after the new sign-in throws `ComfyError.cancelled` instead of being sent again,
+  and possibly billed, as the new one. Signing in again as the same user also counts as a new sign-in.
+  Sign-ins are told apart by the `fam` claim in the access token; tokens without one behave as before.
+
 [Unreleased]: https://github.com/Comfy-Org/comfy-swift-sdk/compare/0.6.0...HEAD

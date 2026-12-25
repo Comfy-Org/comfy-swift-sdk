@@ -171,6 +171,10 @@ let client = try await ComfyAuth.signIn(presenter: WebAuthPresenter(), store: my
 `ComfyAuth.signOut(store:)` clears it. Prefer a non-default `OAuthClientConfig`? Pass it as the
 `config:` argument and it is threaded through the exchange and every silent refresh.
 
+The client follows `store`, so once a new sign-in is saved there, new calls use it. A request already in
+progress stays with the sign-in it started under: if it gets a `401` and finds a newer sign-in, it throws
+`ComfyError.cancelled` rather than being sent again as the new one, even for the same user.
+
 The default config, `.comfyIOS`, requests Comfy Cloud access. `.comfyIOSRouter` requests Comfy Router
 access (`comfy-router:models:read` and `comfy-router:models:invoke`) instead, and works only once the
 `comfy-ios` client is granted the Router resource on the server. A token covers one resource, so an

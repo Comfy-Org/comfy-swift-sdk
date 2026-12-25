@@ -88,7 +88,8 @@ public enum ComfyError: Error, Sendable {
     /// The server rate-limited the request, optionally indicating when to retry.
     case rateLimited(retryAfter: TimeInterval?)
 
-    /// The job was cancelled cooperatively by the consumer task.
+    /// The job was cancelled cooperatively by the consumer task, or the user signed in again while
+    /// the call was in progress, so it could not be retried under the sign-in that started it.
     case cancelled
 
     /// A Comfy Router model run failed; see `RouterError.errorType`.
