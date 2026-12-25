@@ -34,7 +34,9 @@ public struct RouterRealtime: Sendable {
     /// Opens a session with a realtime model, returning once the server has accepted it.
     ///
     /// Reads the model's catalog entry to learn where and how to connect, then opens the socket.
-    /// The credential travels in a header, never in the URL.
+    /// The credential travels in a header, never in the URL. The upgrade uses the one that was
+    /// current when `connect` was called, even if the user signs in to another account during the
+    /// catalog read. Only the retry after a `401`, described next, reads the stored one again.
     ///
     /// The SDK never repeats a refused or failed upgrade, because a session is billed. The one
     /// exception is a refreshable OAuth client whose token was refused with a `401`: no session

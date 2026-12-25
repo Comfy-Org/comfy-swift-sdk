@@ -92,7 +92,8 @@ public protocol ComfyTokenStore: Sendable {
     /// Called by the SDK after a silent refresh, which can finish after the user has signed out or
     /// signed in again. The default implementation calls ``load()`` and then ``save(_:)``, so a
     /// ``clear()`` or another save landing between the two is overwritten. Implement this so that
-    /// no other write to the store can land between the comparison and the save.
+    /// no other write to the store can land between the comparison and the save. If other processes
+    /// share the storage, such as an app extension, a lock inside one process does not cover them.
     func save(_ tokens: ComfyStoredTokens, replacing refreshToken: String) async throws -> Bool
 
     /// Removes any stored tokens. Called by ``ComfyAuth/signOut(store:)``.
@@ -135,9 +136,10 @@ public enum ComfyAuth {
     ///   ``ComfyError/authExpired`` if it has gone missing or empty; a read failure likewise
     ///   surfaces as ``ComfyError/unknown(underlying:)``),
     /// - the token store persists each refreshed pair via ``ComfyTokenStore/save(_:replacing:)``. If
-    ///   the store was cleared while the refresh ran, nothing is saved and the calls waiting on it
-    ///   throw ``ComfyError/authExpired``; if it was given other tokens, they throw
-    ///   ``ComfyError/cancelled``, so no call continues under a different sign-in. It surfaces a
+    ///   that finds the store cleared, nothing is saved and the calls waiting on the refresh
+    ///   throw ``ComfyError/authExpired``; if it finds other tokens, they throw
+    ///   ``ComfyError/cancelled``. A sign-out or sign-in after the save is not detected, and those
+    ///   calls continue with the refreshed token. It surfaces a
     ///   persistence failure as ``ComfyError/unknown(underlying:)`` — never ``ComfyError/authInvalid``,
     ///   so an infrastructure write error is not misreported as expiry,
     /// - the expiry provider reports when the access token lapses, so the SDK can refresh

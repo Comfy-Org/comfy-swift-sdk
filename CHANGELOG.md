@@ -57,9 +57,9 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
   passes, instead of waiting for the refresh to finish. The refresh itself still completes, so the
   new token is stored and other waiting calls get it.
 - A client from `ComfyAuth.restoreClient` no longer saves refreshed tokens over a store that was
-  cleared or signed in again while the refresh was running. Calls waiting on that refresh throw
-  `ComfyError.authExpired` after a sign-out, or `ComfyError.cancelled` after a new sign-in, instead of
-  continuing. A store that keeps the default `save(_:replacing:)` can still overwrite a change that
+  cleared or signed in again while the refresh was running. When the save finds such a change, calls
+  waiting on that refresh throw `ComfyError.authExpired` (signed out) or `ComfyError.cancelled` (signed
+  in again) instead of continuing. A change that lands after the save does not stop them. A store that keeps the default `save(_:replacing:)` can still overwrite a change that
   lands between its load and its save. If you supply your own `tokenStore` closure, it needs a check
   of its own.
 

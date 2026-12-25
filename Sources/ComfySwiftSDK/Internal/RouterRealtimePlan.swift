@@ -261,6 +261,11 @@ extension RouterTransport {
         // Before the read, so a caller's mistake costs no round trip.
         try RouterRealtimePlan.validate(idToken: idToken, protocols: protocols)
 
+        // The upgrade's credential, taken before the read: a sign-in that lands during the read
+        // must not open a billed session under the new account.
+        var authorized = URLRequest(url: try Self.routeURL(baseURL: baseURL, template: "/"))
+        if idToken == nil { try await transport.applyAuth(to: &authorized) }
+
         let entry = try await modelEntry(path: path, timeout: timeout)
         guard let connection = try RouterRealtimePlan.connection(fromEntry: entry) else {
             throw RouterRealtimePlan.refusal(RouterRealtimePlan.unsupportedModelReason)
@@ -274,8 +279,9 @@ extension RouterTransport {
             credential: credential,
             protocols: protocols
         )
-        if idToken == nil { try await transport.applyAuth(to: &request) }
-        // A credential closure that ignores cancellation can finish normally after one.
+        for (name, value) in authorized.allHTTPHeaderFields ?? [:] {
+            request.setValue(value, forHTTPHeaderField: name)
+        }
         guard !Task.isCancelled else { throw ComfyError.cancelled }
         return (connection, request)
     }
