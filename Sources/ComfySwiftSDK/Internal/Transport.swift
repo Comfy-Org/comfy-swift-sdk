@@ -164,8 +164,26 @@ internal actor Transport {
             try Self.checkBody(data, status: http.statusCode)
         }
 
+        try checkCloudAccess(response)
         try Self.checkStatus(response)
         return (data, response)
+    }
+
+    /// Reports a 401/403 from the Comfy Cloud host as `.serverRejected` when the client's tokens
+    /// were requested for another resource. Runs before `checkStatus`, whose `.authInvalid` would
+    /// start a refresh that cannot change the token's resource and end in `.authExpired`, telling
+    /// the app to sign out a user whose session is valid.
+    ///
+    /// Only the refreshable mode carries a meaningful `oauthConfig`; the others ignore it. The
+    /// Router surface does its own status handling and never reaches this.
+    private func checkCloudAccess(_ response: URLResponse) throws {
+        guard case .oauthRefreshable = credential,
+              oauthConfig.resource != OAuthClientConfig.comfyIOS.resource,
+              let http = response as? HTTPURLResponse,
+              http.statusCode == 401 || http.statusCode == 403 else {
+            return
+        }
+        throw ComfyError.serverRejected(reason: .other("oauth_resource_not_cloud"))
     }
 
     /// Builds the `api/view` URL shared by the two download endpoints, failing fast
@@ -492,6 +510,7 @@ internal actor Transport {
             let body = Self.readErrorBodyPrefix(at: downloadedURL)
             try Self.checkBody(body, status: http.statusCode)
         }
+        try checkCloudAccess(response)
         try Self.checkStatus(response)
 
         let cachesDir: URL

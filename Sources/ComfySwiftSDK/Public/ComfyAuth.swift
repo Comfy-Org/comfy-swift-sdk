@@ -124,7 +124,9 @@ public enum ComfyAuth {
     ///   - store: The token store to restore from and write refreshes back to.
     ///   - config: The OAuth client config the stored tokens were minted under; its
     ///     ``OAuthClientConfig/clientId`` and ``OAuthClientConfig/resource`` are sent on the refresh
-    ///     grant. A different config does not change what the stored tokens can access. Defaults to
+    ///     grant. A different config does not change what the stored tokens can access: if the server
+    ///     refuses the refresh because the resource differs, requests throw
+    ///     ``ComfyError/authExpired`` and the user has to sign in again. Defaults to
     ///     ``OAuthClientConfig/comfyIOS``.
     ///   - clientIdentity: The app embedding the SDK, sent in the `X-Comfy-Client` header. See
     ///     ``ComfyClientIdentity``.

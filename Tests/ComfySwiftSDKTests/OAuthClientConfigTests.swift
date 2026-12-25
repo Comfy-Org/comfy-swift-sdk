@@ -206,4 +206,69 @@ struct OAuthClientConfigTests {
             Issue.record("Expected .authStateMismatch, got \(error)")
         }
     }
+
+    private func rejection(ofCallback query: String) -> ComfyError? {
+        let url = URL(string: "org.comfy.ios://oauth-callback?\(query)")!
+        do {
+            _ = try request(state: "test-state-123").extractCode(fromCallback: url)
+            return nil
+        } catch {
+            return error as? ComfyError
+        }
+    }
+
+    @Test("a server refusal on the callback surfaces .authCodeRejected with its code", arguments: [
+        "invalid_target", "invalid_scope", "unauthorized_client", "server_error",
+    ])
+    func extractCodeServerRefusal(code: String) throws {
+        let error = rejection(
+            ofCallback: "error=\(code)&error_description=not%20granted&state=test-state-123"
+        )
+        guard case let .authCodeRejected(reported, detail) = try #require(error) else {
+            Issue.record("Expected .authCodeRejected, got \(String(describing: error))")
+            return
+        }
+        #expect(reported == code)
+        #expect(detail == "not granted")
+    }
+
+    @Test("a callback error stays .authCancelled when the user declined or state is unverified", arguments: [
+        "error=access_denied&state=test-state-123",
+        "error=&state=test-state-123",
+        "error=invalid_target",
+        "error=invalid_target&state=WRONG-STATE",
+    ])
+    func extractCodeErrorStaysCancelled(query: String) throws {
+        let error = rejection(ofCallback: query)
+        guard case .authCancelled = try #require(error) else {
+            Issue.record("Expected .authCancelled, got \(String(describing: error))")
+            return
+        }
+    }
+
+    @Test("a callback error description never carries the request's own secrets")
+    func extractCodeRefusalRedactsSecrets() throws {
+        let error = rejection(
+            ofCallback: "error=invalid_request&error_description=bad%20test-state-123&state=test-state-123"
+        )
+        guard case let .authCodeRejected(_, detail) = try #require(error) else {
+            Issue.record("Expected .authCodeRejected, got \(String(describing: error))")
+            return
+        }
+        #expect(try #require(detail).contains("test-state-123") == false)
+    }
+
+    // MARK: - resource validation
+
+    @Test("resource must be an absolute URI with no fragment")
+    func resourceValidation() {
+        #expect(OAuthClientConfig.isValidResource("https://cloud.comfy.org/api"))
+        #expect(OAuthClientConfig.isValidResource("https://cloud.comfy.org/router"))
+        #expect(OAuthClientConfig.isValidResource("urn:acme:api"))
+        #expect(!OAuthClientConfig.isValidResource(""))
+        #expect(!OAuthClientConfig.isValidResource("/router"))
+        #expect(!OAuthClientConfig.isValidResource("cloud.comfy.org/router"))
+        #expect(!OAuthClientConfig.isValidResource("https://cloud.comfy.org/router#x"))
+        #expect(!OAuthClientConfig.isValidResource("https://cloud.comfy.org/router#"))
+    }
 }

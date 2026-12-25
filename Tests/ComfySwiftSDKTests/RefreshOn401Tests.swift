@@ -265,6 +265,8 @@ struct RefreshOn401Tests {
                 bodies.record(String(decoding: OAuthExchangeTests.bodyData(of: request), as: UTF8.self))
                 return Self.ok(request, body: Self.refreshResponseJSON)
             }
+            // The Router surface, where a Router token is accepted; Cloud would refuse it.
+            #expect(request.url?.host == RouterModels.defaultBaseURL.host)
             let auth = request.value(forHTTPHeaderField: "Authorization")
             return auth == "Bearer \(Self.freshToken)" ? Self.ok(request) : Self.unauthorized(request)
         }
@@ -279,12 +281,81 @@ struct RefreshOn401Tests {
             projectId: nil,
             session: TestURLProtocol.makeStubSession()
         )
-        try await client.validate()
+        _ = try await client.models.run("bfl/flux-2-pro", input: ["prompt": "a cat"])
 
         #expect(bodies.events.count == 1)
         var form = URLComponents()
         form.percentEncodedQuery = bodies.events.first
         #expect(form.queryItems?.first { $0.name == "resource" }?.value == resource)
+    }
+
+    @Test("Cloud refusing a Router token is a distinct error, with no refresh", arguments: [401, 403])
+    func cloud_refusal_of_router_token_does_not_refresh(status: Int) async throws {
+        let refreshCounter = CallCounter()
+        let cloudCounter = CallCounter()
+        TestURLProtocol.install { request in
+            if request.url?.path == "/oauth/token" {
+                refreshCounter.increment()
+                return Self.ok(request, body: Self.refreshResponseJSON)
+            }
+            cloudCounter.increment()
+            return Self.status(request, status, body: #"{"error":"unauthorized"}"#)
+        }
+        defer { TestURLProtocol.uninstall() }
+
+        let transport = Transport(
+            session: TestURLProtocol.makeStubSession(),
+            baseURL: Self.baseURL,
+            credential: makeRefreshableCredential(tokenBox: TokenBox(Self.staleToken), expiryOffset: 300),
+            oauthConfig: .comfyIOSRouter
+        )
+        let calls: [@Sendable () async throws -> Void] = [
+            { try await transport.validateAuth() },
+            { _ = try await transport.fetchJobStatus(id: "job") },
+            {
+                _ = try await transport.downloadViewToTempFile(
+                    filename: "a.mp4", subfolder: "", type: "output", suggestedExtension: "mp4"
+                )
+            },
+        ]
+        for call in calls {
+            do {
+                try await call()
+                Issue.record("Expected .serverRejected, got success")
+            } catch ComfyError.serverRejected(reason: .other(let reason)) {
+                #expect(reason == "oauth_resource_not_cloud")
+            } catch {
+                Issue.record("Expected .serverRejected, got \(error)")
+            }
+        }
+
+        #expect(refreshCounter.count == 0)
+        #expect(cloudCounter.count == calls.count)
+    }
+
+    @Test("400 invalid_target on the refresh POST surfaces .authExpired")
+    func refresh_400_invalid_target_surfaces_authExpired() async throws {
+        let refreshCounter = CallCounter()
+        installMock(
+            refreshCounter: refreshCounter,
+            queueCounter: CallCounter(),
+            refreshStatus: 400,
+            refreshErrorBody: #"{"error":"invalid_target"}"#
+        )
+        defer { TestURLProtocol.uninstall() }
+
+        let transport = makeTransport(
+            credential: makeRefreshableCredential(tokenBox: TokenBox(Self.staleToken), expiryOffset: 300)
+        )
+        do {
+            try await transport.validateAuth()
+            Issue.record("Expected .authExpired, got success")
+        } catch ComfyError.authExpired {
+        } catch {
+            Issue.record("Expected .authExpired, got \(error)")
+        }
+
+        #expect(refreshCounter.count == 1)
     }
 
     @Test("second 401 after a successful refresh surfaces .authExpired, never a loop")

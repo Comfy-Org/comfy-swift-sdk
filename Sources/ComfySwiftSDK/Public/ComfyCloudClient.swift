@@ -154,7 +154,9 @@ public final class ComfyCloudClient: Sendable {
     ///   `.offline` / `.timeout` / `.network` on transport failure, or `.serverRejected`
     ///   if Comfy Cloud refuses the workflow. A refused project is `.serverRejected` with
     ///   `.other("project_not_found")`, `"project_access_denied"`, `"projects_not_available"`,
-    ///   `"project_frozen"` or `"project_id_invalid"`.
+    ///   `"project_frozen"` or `"project_id_invalid"`. A `401`/`403` on a refreshable OAuth client
+    ///   whose config names another resource is `.other("oauth_resource_not_cloud")`; see
+    ///   ``OAuthClientConfig/comfyIOSRouter``.
     public func submit(_ request: WorkflowRequest) async throws -> JobHandle {
         try await transport.submitJob(request)
     }
@@ -223,7 +225,10 @@ public final class ComfyCloudClient: Sendable {
     /// provider is invoked first. Useful for confirming a freshly entered API key before storing it.
     ///
     /// - Throws: ``ComfyError`` — `.authInvalid` on a `401`/`403` (or a failing OAuth token
-    ///   provider), or `.network` / `.offline` / `.timeout` / `.unknown` on other failures.
+    ///   provider), or `.network` / `.offline` / `.timeout` / `.unknown` on other failures. This
+    ///   checks Comfy Cloud access, so a refreshable OAuth client whose config names another
+    ///   resource gets `.serverRejected` with `.other("oauth_resource_not_cloud")` on a `401`/`403`.
+    ///   That does not mean the session is invalid; do not sign the user out on it.
     public func validate() async throws {
         try await transport.validateAuth()
     }

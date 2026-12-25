@@ -38,7 +38,8 @@ public struct OAuthClientConfig: Sendable {
     /// resource, and ``scopes`` must be scopes of that resource.
     ///
     /// A session keeps the resource it was issued for: restoring stored tokens under a config with
-    /// a different resource does not move them to it. The user has to sign in again.
+    /// a different resource does not move them to it. The user has to sign in again, which the SDK
+    /// reports as ``ComfyError/authExpired`` when the server refuses the refresh for that reason.
     public let resource: String
 
     /// Creates an OAuth client configuration.
@@ -47,7 +48,8 @@ public struct OAuthClientConfig: Sendable {
     /// authorization server while the app registers `redirectScheme` with
     /// `ASWebAuthenticationSession`, so a mismatched pair delivers the callback to a scheme the
     /// app never observes and the sign-in silently stalls. This is enforced with a
-    /// `precondition`, as both are compile-time constants the embedding app controls.
+    /// `precondition`, as both are compile-time constants the embedding app controls. So is
+    /// `resource`, which must be an absolute URI with no fragment (RFC 8707 §2).
     ///
     /// - Parameters:
     ///   - clientId: The registered OAuth `client_id`.
@@ -67,11 +69,25 @@ public struct OAuthClientConfig: Sendable {
             "OAuthClientConfig.redirectURI scheme must equal redirectScheme "
                 + "(got redirectURI=\"\(redirectURI)\", redirectScheme=\"\(redirectScheme)\")"
         )
+        precondition(
+            Self.isValidResource(resource),
+            "OAuthClientConfig.resource must be an absolute URI with no fragment (got \"\(resource)\")"
+        )
         self.clientId = clientId
         self.redirectScheme = redirectScheme
         self.redirectURI = redirectURI
         self.scopes = scopes
         self.resource = resource
+    }
+
+    /// Whether `resource` is an absolute URI with no fragment. Internal so the rule is testable
+    /// without tripping the initializer's `precondition`.
+    static func isValidResource(_ resource: String) -> Bool {
+        guard let components = URLComponents(string: resource),
+              let scheme = components.scheme, !scheme.isEmpty else {
+            return false
+        }
+        return components.fragment == nil
     }
 
     /// The configuration for the first-party Comfy iOS app.
@@ -98,7 +114,14 @@ public struct OAuthClientConfig: Sendable {
     ///
     /// - Important: This only works once the `comfy-ios` client has been granted the `comfy-router`
     ///   resource on the server. Until then the server refuses the authorize request and redirects
-    ///   back without a code, which sign-in reports as ``ComfyError/authCancelled``.
+    ///   back without a code. Sign-in reports that as ``ComfyError/authCodeRejected(code:detail:)``
+    ///   when the redirect names an error, or ``ComfyError/authCancelled`` when it names none or
+    ///   `access_denied`.
+    ///
+    /// - Important: Use the client's ``ComfyCloudClient/models`` surface with this config. The
+    ///   workflow methods, including ``ComfyCloudClient/validate()``, call Comfy Cloud. If it
+    ///   refuses the Router token they fail with ``ComfyError/serverRejected(reason:)`` carrying
+    ///   `.other("oauth_resource_not_cloud")`, without refreshing or expiring the session.
     ///
     /// - Important: Sessions already issued under ``comfyIOS`` keep the Comfy Cloud resource until
     ///   the user signs in again. Passing this config to
