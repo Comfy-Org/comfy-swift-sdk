@@ -17,7 +17,8 @@ public enum RouterCostEstimateSource: Sendable, Equatable, Hashable {
     case free
 
     /// Router has no figure for this request; ``RouterCostEstimate/reason`` may say why. Carries
-    /// the wire value: `"unknown"`, or one this SDK version does not know, cut at 128 characters.
+    /// the wire value: `"unknown"`, or one this SDK version does not know, made safe to log and
+    /// cut at 128 characters.
     case unknown(String)
 
     /// Decode a wire value, case-sensitively. Anything unrecognised becomes ``unknown(_:)``.
@@ -52,13 +53,17 @@ public enum RouterCostEstimateSource: Sendable, Equatable, Hashable {
 ///
 /// Dollar figures are decimal **strings**, exactly as the server wrote them. Hand them to
 /// `Decimal(string:locale:)` with a fixed locale for arithmetic. They always hold plain digits
-/// with an optional fraction: no sign, no exponent.
+/// with an optional fraction: no sign, no exponent, and at most 38 digits, so `Decimal` holds
+/// them exactly.
+///
+/// The other strings are safe to print or log: control characters and line breaks are replaced,
+/// and each is cut at 256 UTF-8 bytes.
 public struct RouterCostEstimate: Sendable, Equatable {
 
     /// How much to trust the quote, and which figures it carries.
     public let source: RouterCostEstimateSource
 
-    /// The currency of the dollar figures. The contract always sends `USD`.
+    /// The currency of the dollar figures. Always `USD`: a quote in anything else is not read.
     public let currency: String
 
     /// The estimated cost as a decimal string, e.g. `"0.04"`. Set only for
@@ -112,7 +117,9 @@ extension RouterCostEstimate {
     /// read as an exact price.
     internal init?(json: RouterJSON) {
         guard let rawSource = Self.text(json["source"]),
-              let currency = Self.text(json["currency"]),
+              // Every figure here is documented as dollars or US cents, so a quote in another
+              // currency is one this type cannot carry truthfully.
+              let currency = Self.text(json["currency"]), currency == "USD",
               let provider = Self.text(json["provider"]),
               let model = Self.text(json["model"]),
               let pricingAsOf = Self.text(json["pricing_as_of"])
@@ -132,7 +139,8 @@ extension RouterCostEstimate {
 
         switch source {
         case .exact:
-            guard let quoted = Self.money(json["amount"]) else { return nil }
+            // Only `free` may read zero; the contract never renders a chargeable price as "0".
+            guard let quoted = Self.money(json["amount"]), !quoted.isZero else { return nil }
             amount = quoted.text
             amountCents = Self.figure(json["amount_cents"])
             credits = Self.figure(json["credits"])
@@ -155,6 +163,12 @@ extension RouterCostEstimate {
             maxAmount = high.text
             minAmountCents = Self.figure(json["min_amount_cents"])
             maxAmountCents = Self.figure(json["max_amount_cents"])
+            // The dollar bounds are already known to be in order, so a reversed cents pair is
+            // the half that is wrong. Neither end can be trusted.
+            if let lowCents = minAmountCents, let highCents = maxAmountCents, lowCents > highCents {
+                minAmountCents = nil
+                maxAmountCents = nil
+            }
         case .unknown:
             reason = Self.text(json["reason"])
         }
@@ -174,13 +188,22 @@ extension RouterCostEstimate {
         self.reason = reason
     }
 
-    /// A string with something in it, verbatim. Blank and mistyped both read as absent.
+    /// Upper bound, in UTF-8 bytes, on each retained string. Above the 193 characters the
+    /// contract allows a model ID, so no conforming value is cut.
+    private static let textByteBudget = 256
+
+    /// A string with something in it, made safe to log because callers print these directly.
+    /// Blank and mistyped both read as absent.
     private static func text(_ json: RouterJSON) -> String? {
         guard let value = json.stringValue,
               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
-        return value
+        return LogSafeText.bounded(value, to: textByteBudget)
     }
+
+    /// The most digits `Decimal` always holds exactly. A longer figure is not a price, and
+    /// rounding it could make a reversed range compare as equal.
+    private static let maxMoneyDigits = 38
 
     /// A validated money string: ASCII digits with an optional fraction, and nothing else.
     private struct Money {
@@ -198,6 +221,7 @@ extension RouterCostEstimate {
         let parts = text.utf8.split(separator: UInt8(ascii: "."), omittingEmptySubsequences: false)
         guard (1...2).contains(parts.count),
               parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(digits.contains) }),
+              parts.reduce(0, { $0 + $1.count }) <= maxMoneyDigits,
               let value = Decimal(string: text, locale: Locale(identifier: "en_US_POSIX")),
               !value.isNaN
         else { return nil }

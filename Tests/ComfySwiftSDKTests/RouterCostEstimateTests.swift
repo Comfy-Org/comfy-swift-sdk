@@ -127,6 +127,9 @@ struct RouterCostEstimateTests {
         let bad: [[String: String]] = [
             ["min_amount": "\"0.2\"", "max_amount": "\"0.1\""],
             ["min_amount": "\"10000000000.00000002\"", "max_amount": "\"10000000000.00000001\""],
+            // 40 digits: past what `Decimal` holds, so both ends would round to the same value.
+            ["min_amount": "\"1\(String(repeating: "0", count: 38))2\"",
+             "max_amount": "\"1\(String(repeating: "0", count: 38))1\""],
             ["min_amount": "\"0.1\""],
             ["max_amount": "\"0.1\""],
             ["amount": "\"0.1\""]
@@ -199,7 +202,50 @@ struct RouterCostEstimateTests {
         #expect(quote.source.rawValue.unicodeScalars.count <= 129)
     }
 
+    @Test("retained strings are bounded and carry no control characters or line breaks")
+    func hostileStrings() async throws {
+        let long = String(repeating: "x", count: 5_000)
+        let fields: [(String, (RouterCostEstimate) -> String?)] = [
+            ("provider", { $0.provider }), ("model", { $0.model }),
+            ("pricing_as_of", { $0.pricingAsOf }), ("reason", { $0.reason })
+        ]
+        for (field, read) in fields {
+            let bounded = try await submitted(Self.quote("unknown", [field: "\"\(long)\""]))
+            let kept = try #require(bounded.flatMap(read), "\(field)")
+            #expect(kept.utf8.count <= 256 && kept.hasPrefix("xxx"), "\(field)")
+
+            let scrubbed = try await submitted(
+                Self.quote("unknown", [field: #""a\nb\u001b[31mc\u2028d""#])
+            )
+            #expect(scrubbed.flatMap(read) == "a.b.[31mc.d", "\(field)")
+        }
+        let source = try await submitted(Self.quote(#"new\nsource"#))
+        #expect(source?.source == .unknown("new.source"))
+    }
+
+    @Test("a model ID of the longest length the contract allows is kept whole")
+    func longestModelId() async throws {
+        let model = String(repeating: "p", count: 64) + "/" + String(repeating: "m", count: 128)
+        let quote = try await submitted(Self.quote("unknown", ["model": "\"\(model)\""]))
+        #expect(quote?.model == model)
+    }
+
     // MARK: - No quote
+
+    @Test("a currency other than USD is no quote, since every figure is dollars or US cents")
+    func otherCurrency() async throws {
+        for currency in ["EUR", "usd", "USD "] {
+            let quote = Self.quote("exact", ["amount": "\"0.04\"", "currency": "\"\(currency)\""])
+            #expect(try await submitted(quote) == nil, "\(currency)")
+        }
+    }
+
+    @Test("exact: a zero amount is no quote, because only free may read zero")
+    func zeroExact() async throws {
+        for amount in ["0", "0.00"] {
+            #expect(try await submitted(Self.quote("exact", ["amount": "\"\(amount)\""])) == nil)
+        }
+    }
 
     @Test("an absent or non-object estimate is no quote")
     func absent() async throws {
@@ -218,6 +264,23 @@ struct RouterCostEstimateTests {
                 #expect(try await submitted(quote) == nil, "\(field): \(value)")
             }
         }
+    }
+
+    @Test("a money string is kept at 38 digits and is no figure past that")
+    func moneyDigitLimit() async throws {
+        let longest = "1." + String(repeating: "2", count: 37)
+        #expect(try await submitted(Self.quote("exact", ["amount": "\"\(longest)\""]))?.amount == longest)
+        #expect(try await submitted(Self.quote("exact", ["amount": "\"\(longest)2\""])) == nil)
+    }
+
+    @Test("estimated: a reversed cents pair is dropped and the dollar bounds are kept")
+    func reversedCents() async throws {
+        let quote = try #require(try await submitted(Self.quote("estimated", [
+            "min_amount": "\"1\"", "max_amount": "\"9\"",
+            "min_amount_cents": "900", "max_amount_cents": "100"
+        ])))
+        #expect(quote.minAmount == "1" && quote.maxAmount == "9")
+        #expect(quote.minAmountCents == nil && quote.maxAmountCents == nil)
     }
 
     @Test("a money string that is not a plain decimal is no figure")
