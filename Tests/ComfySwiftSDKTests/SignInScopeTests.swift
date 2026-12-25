@@ -64,6 +64,13 @@ struct SignInScopeTests {
         func wait() { _ = semaphore.wait(timeout: .now() + 10) }
     }
 
+    private final class Flag: @unchecked Sendable {
+        private let lock = NSLock()
+        private var value = false
+        var isSet: Bool { lock.withLock { value } }
+        func set() { lock.withLock { value = true } }
+    }
+
     private static func transport(_ store: Store, expiresIn: TimeInterval) -> Transport {
         Transport(
             session: TestURLProtocol.makeStubSession(),
@@ -189,7 +196,8 @@ struct SignInScopeTests {
         gate.open()
 
         #expect(await new.value == "success")
-        #expect(await old.value == "ComfyError.authExpired")
+        // Not `authExpired`: an app that signs out on it would clear the new sign-in.
+        #expect(await old.value == "ComfyError.cancelled")
         #expect(sends.events == [Self.token("B", "rotated")])
         #expect(refreshes.events == ["refresh-A-1", "refresh-B-1"])
     }
@@ -229,7 +237,7 @@ struct SignInScopeTests {
         #expect(await new.value == "ComfyError.cancelled")
         #expect(await transport.refreshWaiters.count == 1)
         gate.open()
-        #expect(await old.value == "ComfyError.authExpired")
+        #expect(await old.value == "ComfyError.cancelled")
         #expect(sends.events.isEmpty)
         #expect(refreshes.events == ["refresh-A-1"])
 
@@ -382,6 +390,167 @@ struct SignInScopeTests {
 
         let transport = Self.transport(store, expiresIn: 900)
         #expect(await Self.outcome { try await transport.validateAuth() } == "ComfyError.authExpired")
+    }
+
+    // MARK: - Calls made of several requests
+
+    @Test("a call bound to the old sign-in does not refresh the new one's tokens near expiry")
+    func bound_call_does_not_refresh_new_sign_in() async throws {
+        let refreshes = EventLog()
+        let store = Store(Self.stored("A"))
+        let nearExpiry = Flag()
+        let transport = Transport(
+            session: TestURLProtocol.makeStubSession(),
+            baseURL: URL(string: "https://cloud.comfy.org")!,
+            credential: .oauthRefreshable(
+                tokenProvider: { try await store.load()?.accessToken ?? "" },
+                refreshProvider: {
+                    refreshes.record("refresh")
+                    throw ComfyError.authExpired
+                },
+                tokenStore: { _ in },
+                expiryProvider: { Date().addingTimeInterval(nearExpiry.isSet ? 10 : 900) }
+            )
+        )
+        let outcome = await Self.outcome {
+            try await transport.withAuthRetry {
+                var request = URLRequest(url: URL(string: "https://cloud.comfy.org/api/queue")!)
+                try await transport.applyAuth(to: &request)
+                store.put(Self.stored("B"))
+                nearExpiry.set()
+                try await transport.applyAuth(to: &request)
+            }
+        }
+        #expect(outcome == "ComfyError.cancelled")
+        #expect(refreshes.events.isEmpty)
+    }
+
+    @Test("a sign-in between an image upload and the submit sends no prompt")
+    func sign_in_between_upload_and_submit() async throws {
+        let sends = EventLog()
+        let store = Store(Self.stored("A"))
+        TestURLProtocol.install { request in
+            sends.record("\(request.url?.path ?? "") \(Self.bearer(request))")
+            store.put(Self.stored("B"))
+            return Self.respond(request, 200, #"{"name":"a.png","prompt_id":"job-1"}"#)
+        }
+        defer { TestURLProtocol.uninstall() }
+
+        let transport = Self.transport(store, expiresIn: 900)
+        let outcome = await Self.outcome {
+            _ = try await transport.submitJob(WorkflowRequest(
+                workflowJSON: ["1": ["class_type": "LoadImage", "inputs": ["image": "x"]]],
+                inputs: [.image(Data([1]), mimeType: "image/png")]
+            ))
+        }
+        #expect(outcome == "ComfyError.cancelled")
+        #expect(sends.events == ["/api/upload/image \(Self.token("A"))"])
+    }
+
+    @Test("a new sign-in that stops subscribe leaves the queued request running")
+    func subscribe_stopped_by_sign_in_does_not_cancel() async throws {
+        let sends = EventLog()
+        let store = Store(Self.stored("A"))
+        TestURLProtocol.install { request in
+            let path = request.url?.path ?? ""
+            sends.record("\(request.httpMethod ?? "") \(path.split(separator: "/").last ?? "")")
+            if path.hasSuffix("/status") {
+                store.put(Self.stored("B"))
+                return Self.respond(request, 401)
+            }
+            return Self.respond(request, 201, #"{"request_id":"req-1","status":"IN_QUEUE"}"#)
+        }
+        defer { TestURLProtocol.uninstall() }
+
+        let client = ComfyCloudClient(
+            credential: ComfyAuth.makeRefreshableCredential(
+                store: store, initialExpiry: Date().addingTimeInterval(900)
+            ),
+            config: .comfyIOSRouter,
+            projectId: nil,
+            session: TestURLProtocol.makeStubSession()
+        )
+        let outcome = await Self.outcome {
+            _ = try await client.models.subscribe("bfl/flux-2-pro", input: ["prompt": "a cat"], timeout: 30)
+        }
+        #expect(outcome == "ComfyError.cancelled")
+        #expect(sends.events == ["POST requests", "GET status"])
+    }
+
+    // MARK: - Reading the stored sign-in
+
+    @Test("a store that cannot be read stops the 401 retry instead of skipping the sign-in check")
+    func failed_read_is_not_an_unknown_sign_in() async throws {
+        let refreshes = EventLog()
+        let unreadable = Flag()
+        TestURLProtocol.install { request in
+            unreadable.set()
+            return Self.respond(request, 401)
+        }
+        defer { TestURLProtocol.uninstall() }
+
+        let transport = Transport(
+            session: TestURLProtocol.makeStubSession(),
+            baseURL: URL(string: "https://cloud.comfy.org")!,
+            credential: .oauthRefreshable(
+                tokenProvider: {
+                    guard !unreadable.isSet else { throw ComfyError.timeout }
+                    return Self.token("A")
+                },
+                refreshProvider: {
+                    refreshes.record("refresh")
+                    return "refresh-A-1"
+                },
+                tokenStore: { _ in },
+                expiryProvider: { Date().addingTimeInterval(900) }
+            )
+        )
+        #expect(await Self.outcome { try await transport.validateAuth() } == "ComfyError.timeout")
+        #expect(refreshes.events.isEmpty)
+    }
+
+    @Test("a refresh that finishes while the sign-in is being read is not repeated")
+    func refresh_finished_during_read() async throws {
+        let refreshes = EventLog()
+        let fresh = Flag()
+        TestURLProtocol.install { Self.respond($0, 200) }
+        defer { TestURLProtocol.uninstall() }
+
+        let transport = Transport(
+            session: TestURLProtocol.makeStubSession(),
+            baseURL: URL(string: "https://cloud.comfy.org")!,
+            credential: .oauthRefreshable(
+                tokenProvider: {
+                    fresh.set()
+                    return Self.token("A")
+                },
+                refreshProvider: {
+                    refreshes.record("refresh")
+                    throw ComfyError.authExpired
+                },
+                tokenStore: { _ in },
+                expiryProvider: { Date().addingTimeInterval(fresh.isSet ? 900 : 10) }
+            )
+        )
+        #expect(await Self.outcome { try await transport.validateAuth() } == "success")
+        #expect(refreshes.events.isEmpty)
+    }
+
+    @Test("a sign-in during a re-send that is refused again throws .cancelled, not authExpired")
+    func sign_in_during_refused_resend() async throws {
+        let sends = EventLog()
+        let store = Store(Self.stored("A"))
+        TestURLProtocol.install { request in
+            if Self.isRefresh(request) { return Self.rotated(request) }
+            sends.record(Self.bearer(request))
+            if sends.events.count == 2 { store.put(Self.stored("B")) }
+            return Self.respond(request, 401)
+        }
+        defer { TestURLProtocol.uninstall() }
+
+        let transport = Self.transport(store, expiresIn: 900)
+        #expect(await Self.outcome { try await transport.validateAuth() } == "ComfyError.cancelled")
+        #expect(sends.events == [Self.token("A"), Self.token("A", "rotated")])
     }
 
     // MARK: - SignInID

@@ -926,7 +926,9 @@ extension RouterTransport {
                 case .failure(let cancellationError):
                     throw ComfyError.unknown(underlying: RouterRequestDetached(handle: handle, cancellationError: cancellationError))
                 }
-            case .cancelled:
+            // A new sign-in also ends the wait in `.cancelled`, but there the caller has not walked
+            // away, so the generation is left running.
+            case .cancelled where Task.isCancelled:
                 _ = await cancelAfterWait(path: path, encodedRequestId: acknowledgement.encodedRequestId)
             default:
                 break

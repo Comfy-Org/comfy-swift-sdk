@@ -555,7 +555,8 @@ public struct RouterModels: Sendable {
     /// accepted, the SDK returns the original handle. A cancellation failure wraps
     /// ``RouterRequestDetached`` with the original handle in `ComfyError.unknown`.
     /// Cancelling the calling task still attempts cancellation and throws
-    /// ``ComfyError/cancelled``. If polls were failing when time ran out, the SDK
+    /// ``ComfyError/cancelled``. A new sign-in that stops the wait throws the same error, but
+    /// the request is left running. If polls were failing when time ran out, the SDK
     /// throws the last poll failure.
     ///
     /// - Parameters:

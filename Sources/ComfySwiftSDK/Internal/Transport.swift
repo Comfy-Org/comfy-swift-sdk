@@ -40,10 +40,29 @@ internal actor Transport {
         self.projectId = projectId
     }
 
-    /// The sign-in the stored access token belongs to, or `nil` when it cannot be told.
-    private func currentSignIn() async -> String? {
+    /// The sign-in the stored access token belongs to, or `nil` when the token names none or there
+    /// is no token. A failed or cancelled read throws instead: `nil` matches every sign-in, so
+    /// returning it would switch the sign-in checks off.
+    private func currentSignIn() async throws -> String? {
         guard case .oauthRefreshable(let tokenProvider, _, _, _) = credential else { return nil }
-        return (try? await tokenProvider()).flatMap(SignInID.of)
+        do {
+            return SignInID.of(try await normalizeToken { try await tokenProvider() })
+        } catch ComfyError.authInvalid {
+            // No access token to compare. The refresh decides whether the user is signed out.
+            return nil
+        }
+    }
+
+    /// The error for a call on `signIn` that failed with `error`: ``ComfyError/cancelled`` when the
+    /// store now holds a different sign-in, so an app that signs out on
+    /// ``ComfyError/authExpired`` does not clear the new one.
+    private func failure(_ error: any Error, on signIn: String?) async -> any Error {
+        guard signIn != nil, !Task.isCancelled,
+              let current = try? await currentSignIn(),
+              SignInID.differ(signIn, current) else {
+            return error
+        }
+        return ComfyError.cancelled
     }
 
     /// Waits for a running refresh that belongs to a different sign-in than `signIn`, ignoring how
@@ -65,7 +84,8 @@ internal actor Transport {
     ///
     /// Call it right after `waitOutForeignRefresh` returns `false`, so it never joins a refresh for
     /// another sign-in. Throws ``ComfyError/cancelled`` if the new tokens belong to a different
-    /// sign-in, which happens when one lands before the refresh reads the stored refresh token.
+    /// sign-in, which happens when one lands before the refresh reads the stored refresh token, or if
+    /// the refresh fails and the store holds a different sign-in by then.
     ///
     /// Cancelling a caller ends only that caller's wait, with ``ComfyError/cancelled``. The refresh
     /// itself carries on: others may be waiting on it, and its rotated token must still be stored.
@@ -95,7 +115,12 @@ internal actor Transport {
                 self.finishRefresh(result)
             }
         }
-        let tokens = try await waiter.value()
+        let tokens: OAuthTokenResponse
+        do {
+            tokens = try await waiter.value()
+        } catch {
+            throw await failure(error, on: signIn)
+        }
         guard !SignInID.differ(signIn, SignInID.of(tokens.accessToken)) else {
             throw ComfyError.cancelled
         }
@@ -112,18 +137,28 @@ internal actor Transport {
         for waiter in waiters { waiter.settle(result) }
     }
 
+    /// Returns a refreshed access token when the stored one is about to expire, else `nil`. Throws
+    /// ``ComfyError/cancelled``, without refreshing, when the store holds a different sign-in than
+    /// the one the running call is bound to.
     private func refreshIfNearExpiry(
         refreshProvider: @escaping OAuthRefreshProvider,
         tokenStore: @escaping OAuthTokenStore,
         expiryProvider: OAuthExpiryProvider
     ) async throws -> String? {
+        func needsRefresh() throws -> Bool {
+            try expiryProvider().map { $0.timeIntervalSinceNow < proactiveRefreshMargin } ?? true
+        }
         var signIn: String?
         repeat {
-            // Re-read each time round: the refresh just waited out may have updated the expiry.
-            let expiry = try expiryProvider()
-            let needsRefresh = expiry.map { $0.timeIntervalSinceNow < proactiveRefreshMargin } ?? true
-            guard needsRefresh else { return nil }
-            signIn = await currentSignIn()
+            // Spares the store a read on the usual path, where the token is not near expiry.
+            guard try needsRefresh() else { return nil }
+            signIn = try await currentSignIn()
+            guard !SignInID.differ(SignInScope.current?.signIn, signIn) else {
+                throw ComfyError.cancelled
+            }
+            // Again, because a refresh may have finished during that read. Nothing suspends between
+            // here and joining or starting a refresh, so a token just rotated is not rotated twice.
+            guard try needsRefresh() else { return nil }
         } while try await waitOutForeignRefresh(signIn)
         let newTokens = try await performRefresh(
             for: signIn,
@@ -142,23 +177,24 @@ internal actor Transport {
     /// The call stays with the sign-in its first authorized request used. If the user has signed in
     /// again by the time a `401` is retried, it throws ``ComfyError/cancelled`` instead of
     /// refreshing or re-sending as the new sign-in. Tokens whose sign-in cannot be read count as
-    /// the same one.
+    /// the same one. Several calls that make up one operation share a sign-in by passing the same
+    /// `scope`.
     ///
     /// `internal` rather than `private` so `RouterTransport` reuses this one implementation
     /// instead of carrying a second copy of the refresh-once-then-give-up rule. Every caller
     /// must throw `.authInvalid` from *inside* `perform` for the retry to engage.
     internal func withAuthRetry<T>(
+        scope: SignInScope = SignInScope(),
         perform: () async throws -> T
     ) async throws -> T {
         guard case .oauthRefreshable(_, let refreshProvider, let tokenStore, _) = credential else {
             return try await perform()
         }
-        let scope = SignInScope()
         do {
             return try await SignInScope.$current.withValue(scope) { try await perform() }
         } catch ComfyError.authInvalid {
             repeat {
-                guard !SignInID.differ(scope.signIn, await currentSignIn()) else {
+                guard !SignInID.differ(scope.signIn, try await currentSignIn()) else {
                     throw ComfyError.cancelled
                 }
             } while try await waitOutForeignRefresh(scope.signIn)
@@ -171,7 +207,7 @@ internal actor Transport {
                 // Same scope, so `applyAuth` refuses a sign-in that landed after the refresh.
                 return try await SignInScope.$current.withValue(scope) { try await perform() }
             } catch ComfyError.authInvalid {
-                throw ComfyError.authExpired
+                throw await failure(ComfyError.authExpired, on: scope.signIn)
             }
         }
     }
@@ -301,9 +337,10 @@ internal actor Transport {
     internal func uploadImage(
         _ imageData: Data,
         mimeType: String,
-        projectId: String?
+        projectId: String?,
+        scope: SignInScope
     ) async throws -> String {
-        try await withAuthRetry {
+        try await withAuthRetry(scope: scope) {
             try await performUploadImage(imageData, mimeType: mimeType, projectId: projectId)
         }
     }
@@ -380,18 +417,21 @@ internal actor Transport {
 
         let projectId = try Self.resolveProjectId(override: request.projectId, fallback: self.projectId)
 
+        // One sign-in for the uploads and the submit: the prompt names images only that sign-in may
+        // be able to read, and it is what gets billed.
+        let scope = SignInScope()
         var workflowJSON = request.workflowJSON
         // Apply blanket `.image` patches BEFORE node-targeted `.namedImage` patches. Both can touch
         // the same LoadImage node; the caller's explicit `nodeId` binding must win, so the targeted
         // pass has to run last (patch order, not input order, decides the final image).
         for input in request.inputs {
             guard case .image(let imageData, let mimeType) = input else { continue }
-            let uploadedName = try await uploadImage(imageData, mimeType: mimeType, projectId: projectId)
+            let uploadedName = try await uploadImage(imageData, mimeType: mimeType, projectId: projectId, scope: scope)
             workflowJSON = Self.patchLoadImageNodes(workflowJSON, uploadedFilename: uploadedName)
         }
         for input in request.inputs {
             guard case .namedImage(let imageData, let mimeType, let nodeId) = input else { continue }
-            let uploadedName = try await uploadImage(imageData, mimeType: mimeType, projectId: projectId)
+            let uploadedName = try await uploadImage(imageData, mimeType: mimeType, projectId: projectId, scope: scope)
             workflowJSON = try Self.patchLoadImageNode(
                 workflowJSON,
                 nodeId: nodeId,
@@ -399,7 +439,7 @@ internal actor Transport {
             )
         }
         let patchedJSON = workflowJSON
-        return try await withAuthRetry {
+        return try await withAuthRetry(scope: scope) {
             try await performSubmitPrompt(
                 workflowJSON: patchedJSON,
                 extraData: request.extraData,

@@ -68,6 +68,9 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
   sent with the old access token and does not get the old sign-in's `ComfyError.authExpired`. A request
   that gets a `401` after the new sign-in throws `ComfyError.cancelled` instead of being sent again,
   and possibly billed, as the new one. Signing in again as the same user also counts as a new sign-in.
+  A workflow submit stays with the sign-in that uploaded its images. `subscribe` and a run handed to the
+  queue still use the stored sign-in for each request they make; when a new sign-in stops a `subscribe`,
+  the request is left running rather than cancelled on the server.
   Sign-ins are told apart by the `fam` claim in the access token; tokens without one behave as before.
 
 [Unreleased]: https://github.com/Comfy-Org/comfy-swift-sdk/compare/0.6.0...HEAD

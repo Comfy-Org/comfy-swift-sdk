@@ -30,8 +30,8 @@ internal enum SignInID {
     }
 }
 
-/// The sign-in one ``Transport/withAuthRetry(perform:)`` call is bound to, set by its first
-/// authorized request that carries a readable one.
+/// The sign-in one ``Transport/withAuthRetry(scope:perform:)`` call, or several sharing a scope, is
+/// bound to. Set by the first authorized request that carries a readable one.
 internal final class SignInScope: @unchecked Sendable {
 
     @TaskLocal static var current: SignInScope?
