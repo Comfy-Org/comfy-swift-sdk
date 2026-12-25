@@ -15,7 +15,7 @@ import Foundation
 ///
 /// Credential injection, the proactive OAuth refresh, the refresh-on-401 retry, and the
 /// transport-error taxonomy are all borrowed from ``Transport`` rather than reimplemented —
-/// see `applyAuth(to:)`, `withAuthRetry(perform:)` and `translate(_:)` there. A second copy
+/// see `applyAuth(to:)`, `withAuthRetry(scope:perform:)` and `translate(_:)` there. A second copy
 /// of any of them is how the Router surface would start authenticating differently from the
 /// rest of the SDK.
 internal actor RouterTransport {
@@ -473,7 +473,7 @@ internal actor RouterTransport {
         let attempts = AttemptCounter()
 
         // Wrapped HERE rather than inside `collect`, and rather than inside
-        // ``Transport/withAuthRetry(perform:)``, for two different reasons.
+        // ``Transport/withAuthRetry(scope:perform:)``, for two different reasons.
         //
         // Outside `collect`, because `collect`'s own top-of-loop guard only runs BETWEEN
         // attempts: while one attempt is parked inside `URLSession.data(for:)` nothing in that

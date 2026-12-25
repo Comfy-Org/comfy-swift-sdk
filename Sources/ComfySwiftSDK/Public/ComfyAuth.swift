@@ -75,7 +75,13 @@ public protocol ComfyTokenStore: Sendable {
     /// Returns the currently stored tokens, or `nil` if none are stored.
     ///
     /// Called on every access-token read and refresh, so it must be cheap. A thrown error is
-    /// surfaced to the caller of the SDK operation that triggered the read.
+    /// surfaced to the caller of the SDK operation that triggered the read, except while waiting on a
+    /// request Router has queued, where the caller gets that request's handle instead.
+    ///
+    /// Throw your storage's own error, not a ``ComfyError``. A ``ComfyError`` is not treated as a
+    /// store error but handled as the same error from the SDK would be, even while waiting on a queued
+    /// request. ``ComfyError/authExpired``, for example, reports the user as signed out, without the
+    /// handle, and ``ComfyError/timeout`` is retried like a poll that got no answer.
     func load() async throws -> ComfyStoredTokens?
 
     /// Persists a fresh token triple, replacing any previously stored tokens.
@@ -138,12 +144,19 @@ public enum ComfyAuth {
     /// - the token store persists each refreshed pair via ``ComfyTokenStore/save(_:replacing:)``. If
     ///   that finds the store cleared, nothing is saved and the calls waiting on the refresh
     ///   throw ``ComfyError/authExpired``; if it finds other tokens, they throw
-    ///   ``ComfyError/cancelled``. A sign-out or sign-in after the save is not detected, and those
-    ///   calls continue with the refreshed token. It surfaces a
+    ///   ``ComfyError/cancelled``. A sign-out or sign-in after the save is not detected here: a call
+    ///   not yet sent continues with the refreshed token, and a `401` retry is checked again as
+    ///   described below. It surfaces a
     ///   persistence failure as ``ComfyError/unknown(underlying:)`` — never ``ComfyError/authInvalid``,
     ///   so an infrastructure write error is not misreported as expiry,
     /// - the expiry provider reports when the access token lapses, so the SDK can refresh
     ///   proactively.
+    ///
+    /// The client follows the store, so a call made after a new sign-in is saved uses that sign-in.
+    /// A request already in progress stays with the sign-in it started under: if it gets a `401` and
+    /// the retry finds a newer sign-in in `store`, it throws ``ComfyError/cancelled`` rather than
+    /// being sent again as the new one. Signing in again as the same user also counts as a new
+    /// sign-in.
     ///
     /// - Parameters:
     ///   - store: The token store to restore from and write refreshes back to.

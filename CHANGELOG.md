@@ -59,8 +59,22 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
 - A client from `ComfyAuth.restoreClient` no longer saves refreshed tokens over a store that was
   cleared or signed in again while the refresh was running. When the save finds such a change, calls
   waiting on that refresh throw `ComfyError.authExpired` (signed out) or `ComfyError.cancelled` (signed
-  in again) instead of continuing. A change that lands after the save does not stop them. A store that keeps the default `save(_:replacing:)` can still overwrite a change that
-  lands between its load and its save. If you supply your own `tokenStore` closure, it needs a check
-  of its own.
+  in again) instead of continuing. A change that lands after the save does not stop them, except a new
+  sign-in found by a `401` retry (see the next entry). A store that keeps the default
+  `save(_:replacing:)` can still overwrite a change that lands between its load and its save. If you
+  supply your own `tokenStore` closure, it needs a check of its own.
+- With a refreshable OAuth client, a new sign-in no longer mixes with requests already in progress.
+  A call made after the new sign-in no longer joins the previous sign-in's token refresh, so it is not
+  sent with the old access token and does not get the old sign-in's `ComfyError.authExpired`. A request
+  sent with the client's own token that gets a `401` after the new sign-in throws `ComfyError.cancelled`
+  instead of being sent again, and possibly billed, as the new one. A realtime upgrade opened with your
+  own `idToken` is never sent again, and still throws `ComfyError.authInvalid` on a `401`. Signing in
+  again as the same user also counts as a new sign-in.
+  A workflow submit stays with the sign-in that uploaded its images. `subscribe` and a run handed to the
+  queue still use the stored sign-in for each request they make. When one of those requests gets a `401`
+  after a new sign-in, or the stored token cannot be read, or a token refresh gets an unusable
+  response, the queued request is left running rather than cancelled on the server, and the caller gets its handle: `subscribeDetaching` returns it, and `subscribe` and a queued run throw a
+  `RouterRequestDetached` (inside `ComfyError.unknown`) carrying it.
+  Sign-ins are told apart by the `fam` claim in the access token; tokens without one behave as before.
 
 [Unreleased]: https://github.com/Comfy-Org/comfy-swift-sdk/compare/0.6.0...HEAD

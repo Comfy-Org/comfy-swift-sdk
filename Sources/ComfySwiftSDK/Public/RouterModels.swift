@@ -325,8 +325,9 @@ public struct RouterModels: Sendable {
     ///     `https` URL with a host, no userinfo, and no query or fragment — all thrown before
     ///     any request is sent.
     ///   - ``ComfyError/unknown(underlying:)`` when `input` is not JSON-serialisable, or wrapping
-    ///     a ``RouterRequestDetached`` when, after Router queued the run, `timeout` elapsed or
-    ///     the finished output could not be downloaded (a dropped connection or a `5xx`).
+    ///     a ``RouterRequestDetached`` when, after Router queued the run, `timeout` elapsed, the
+    ///     finished output could not be downloaded (a dropped connection or a `5xx`), or a new
+    ///     sign-in, a token store error or an unusable token refresh response stopped the wait.
     ///   - ``ComfyError/authInvalid`` / ``ComfyError/authExpired`` when the credential is
     ///     refused (an OAuth client refreshes once and retries under the same key first).
     ///   - ``ComfyError/offline``, ``ComfyError/timeout``, ``ComfyError/network(underlying:)``
@@ -516,6 +517,9 @@ public struct RouterModels: Sendable {
 
     /// Submits a queued request and returns its output. A timeout throws
     /// ``ComfyError/timeout``. Use `subscribeDetaching` to keep the request handle.
+    /// If a poll or the result fetch gets a `401` after a new sign-in, or the stored token cannot be
+    /// read, or a token refresh gets an unusable response, the request is left running and a
+    /// ``RouterRequestDetached`` with its handle is thrown, wrapped in `ComfyError.unknown`.
     public func subscribe(
         _ model: String,
         input: [String: Any],
@@ -555,8 +559,11 @@ public struct RouterModels: Sendable {
     /// accepted, the SDK returns the original handle. A cancellation failure wraps
     /// ``RouterRequestDetached`` with the original handle in `ComfyError.unknown`.
     /// Cancelling the calling task still attempts cancellation and throws
-    /// ``ComfyError/cancelled``. If polls were failing when time ran out, the SDK
-    /// throws the last poll failure.
+    /// ``ComfyError/cancelled``. If a poll or the result fetch gets a `401` after a new sign-in,
+    /// or the stored token cannot be read, or a token refresh gets an unusable response, the
+    /// request is left running and the SDK returns the original handle. A poll sent after a
+    /// new sign-in just uses it, so don't rely on this to detect one. If polls were failing when
+    /// time ran out, the SDK throws the last poll failure.
     ///
     /// - Parameters:
     ///   - model: The canonical `{provider}/{model}` model ID.

@@ -172,6 +172,19 @@ let client = try await ComfyAuth.signIn(presenter: WebAuthPresenter(), store: my
 `ComfyAuth.signOut(store:)` clears it. Prefer a non-default `OAuthClientConfig`? Pass it as the
 `config:` argument and it is threaded through the exchange and every silent refresh.
 
+The client follows `store`, so once a new sign-in is saved there, new calls use it. A request already in
+progress stays with the sign-in it started under: if it gets a `401` and finds a newer sign-in, it throws
+`ComfyError.cancelled` rather than being sent again as the new one, even for the same user. A workflow
+submit and its image uploads count as one request here. A `subscribe`, or a run handed to the queue,
+does not: each of its requests uses the sign-in stored when it is sent. If one of them gets a `401`
+after a new sign-in, or `store` cannot be read, or a token refresh gets an unusable response,
+once Router has queued the request, the wait stops, the request is left running, and you get its handle: `subscribeDetaching` returns it, while `subscribe` and `run` throw a
+`RouterRequestDetached` carrying it (inside `ComfyError.unknown`).
+
+Sign-ins are told apart by the `fam` claim in the access token. If either token has no readable `fam`,
+the SDK treats the two as the same sign-in and does not make these checks: a request can be sent again
+as the new sign-in, and a workflow submit can go out under a different sign-in than its image uploads.
+
 A token refresh can finish after the user has signed out or switched account. To keep it from writing
 over that change, implement `ComfyTokenStore.save(_:replacing:)` as a single step. The default loads
 and then saves, which leaves a short gap between the two. `KeychainTokenStore` has no such gap within
@@ -335,7 +348,8 @@ do {
     )
     print("Image URL:", result.output["images"][0]["url"].stringValue ?? "")
 } catch ComfyError.unknown(let underlying as RouterRequestDetached) {
-    // Time ran out after the handoff, or the finished output failed to download. Collect it later.
+    // After the handoff, time ran out, the output failed to download, or the user signed in again.
+    // Collect it later.
     myDatabase.save(model: underlying.handle.model, requestId: underlying.handle.requestId)
 }
 ```
@@ -477,7 +491,9 @@ Every terminal outcome reads `COMPLETED` on the status route — a provider fail
 
 When the wait times out, the SDK makes one cancellation attempt. `subscribe` throws `ComfyError.timeout`. `subscribeDetaching` tries to collect a verified terminal result within the cleanup budget. It returns the original handle if collection fails, the request is still running, or cancellation was accepted. If the cancellation fails, `subscribeDetaching` throws `ComfyError.unknown` wrapping a `RouterRequestDetached` with the handle and the cancellation error.
 
-Cancelling the calling `Task` still sends one best-effort cancellation and throws `ComfyError.cancelled`. Use `submit` to save the request handle before waiting if you need to recover it after cancelling the calling task.
+Cancelling the calling `Task` still sends one best-effort cancellation and throws `ComfyError.cancelled`. Use `submit` to save the request handle before waiting if you need to recover it in that case.
+
+If a poll or the result fetch gets a `401` after a new sign-in, or the stored token cannot be read, or a token refresh gets an unusable response, the queued request is left running. `subscribeDetaching` returns the original handle, and `subscribe` throws `ComfyError.unknown` wrapping a `RouterRequestDetached` with it. Collecting through the handle uses the sign-in stored at that point, which Router may refuse if it is a different user. Later polls just use the new sign-in, so the wait may instead carry on or fail with another error; don't rely on this to detect a new sign-in.
 
 A budget that ran out while the *polls themselves* were failing is the one case that does not cancel: it throws the poll failure rather than `ComfyError.timeout`, and asking the server to abandon a generation that is probably fine, over a link that is evidently down, is not cleanup worth doing. Call `handle.cancel()` yourself if you want it.
 

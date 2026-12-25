@@ -322,6 +322,33 @@ struct RouterRealtimeConnectTests {
         #expect(stillRefused.requests.count == 2)
     }
 
+    /// A second upgrade here would open a session billed to the new account.
+    @Test func credential_401_after_a_new_sign_in_is_not_retried() async throws {
+        try stubCatalog()
+        defer { TestURLProtocol.uninstall() }
+        func token(_ fam: String) -> String {
+            "header.\(Data(#"{"fam":"\#(fam)"}"#.utf8).base64EncodedString()).sig"
+        }
+        let (old, new) = (token("A"), token("B"))
+        let signedInAgain = Flag()
+        let refreshes = Flag()
+        let factory = Factory { attempt in
+            FakeSocket {
+                signedInAgain.raise()
+                if attempt == 0 { $0.refuse(401) } else { $0.accept() }
+            }
+        }
+        let error = await failure(factory, credential: .oauthRefreshable(
+            tokenProvider: { signedInAgain.count == 0 ? old : new },
+            refreshProvider: { refreshes.raise(); return "r1" },
+            tokenStore: { _ in },
+            expiryProvider: { Date().addingTimeInterval(3600) }
+        ))
+        #expect(isCancelled(error))
+        #expect(factory.requests.map { $0.value(forHTTPHeaderField: "Authorization") } == ["Bearer \(old)"])
+        #expect(refreshes.count == 0)
+    }
+
     /// The upgrade must carry the refreshed token, not the one the catalog has just refused.
     @Test(arguments: [nil, idToken] as [String?])
     func credential_401_from_the_catalog_refreshes_once(idToken: String?) async throws {

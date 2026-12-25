@@ -36,7 +36,8 @@ public struct RouterRealtime: Sendable {
     /// Reads the model's catalog entry to learn where and how to connect, then opens the socket.
     /// The credential travels in a header, never in the URL. The read and the upgrade both use the
     /// one that was current when `connect` was called, even if the user signs in to another account
-    /// in between. Only the retry after a `401`, described next, reads the stored one again.
+    /// in between. The retry after a `401`, described next, uses the refreshed token of that same
+    /// sign-in, and throws ``ComfyError/cancelled`` without another upgrade if it finds a newer one.
     ///
     /// The SDK never repeats a refused or failed upgrade, because a session is billed. The one
     /// exception is a refreshable OAuth client whose token was refused with a `401`, by the read or
@@ -56,7 +57,8 @@ public struct RouterRealtime: Sendable {
     /// - Parameters:
     ///   - model: The canonical `{provider}/{model}` model ID.
     ///   - idToken: A Firebase ID token to open the session with, in place of the client's own
-    ///     credential. The catalog read still uses the client's.
+    ///     credential. The catalog read still uses the client's. An upgrade refused with a `401`
+    ///     is not tried again, and throws ``ComfyError/authInvalid``.
     ///   - protocols: Extra WebSocket subprotocols to offer. The SDK adds its own.
     ///   - timeout: Bound on the catalog read and the handshake together, never on the open
     ///     session. As with `run`, it cannot pre-empt an OAuth `tokenProvider` of your own that

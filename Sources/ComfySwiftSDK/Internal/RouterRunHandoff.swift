@@ -115,7 +115,9 @@ extension RouterTransport {
     /// that `401` re-send the billable request.
     ///
     /// Nothing is cancelled server-side on any path out. When time runs out the run is still the
-    /// queue's, so the caller gets the handle that collects it.
+    /// queue's, so the caller gets the handle that collects it. The same goes for a new sign-in, a
+    /// token store error or an unusable refresh answer that stops a read. A cancelled caller gets
+    /// ``ComfyError/cancelled``.
     internal func followHandoff(
         _ handoff: RunHandoff,
         path: ModelPath,
@@ -152,7 +154,8 @@ extension RouterTransport {
         } catch {
             // The poll loop retries every transient failure until the deadline, so one coming
             // out of it means time ran out — whether the last poll was answered or not.
-            guard Self.transientPollFailure(error) == nil else { throw detached() }
+            guard !Self.callerCancelled(error) else { throw ComfyError.cancelled }
+            guard !Self.leavesRunCollectable(error) else { throw detached() }
             throw Self.stamping(idempotencyKey, on: error)
         }
 
@@ -172,7 +175,8 @@ extension RouterTransport {
         } catch {
             // The run is finished and billed, and asking again may well answer, so a dropped
             // download hands over the handle just as an exhausted poll does.
-            guard Self.transientPollFailure(error) == nil else { throw detached() }
+            guard !Self.callerCancelled(error) else { throw ComfyError.cancelled }
+            guard !Self.leavesRunCollectable(error) else { throw detached() }
             throw Self.stamping(idempotencyKey, on: error)
         }
 
@@ -186,6 +190,36 @@ extension RouterTransport {
             replayed: handoff.replayed,
             handedOff: true
         )
+    }
+
+    /// Whether a queue read that ended in `error` should hand the caller of `run` the handle.
+    private static func leavesRunCollectable(_ error: any Error) -> Bool {
+        stoppedOnlyTheWait(error) || transientPollFailure(error) != nil
+    }
+
+    /// Whether the caller was cancelled while a queue read was being stopped by `error`. The caller
+    /// asked to stop, so that wins over whatever else ended the read.
+    internal static func callerCancelled(_ error: any Error) -> Bool {
+        guard Task.isCancelled else { return false }
+        if case .cancelled? = error as? ComfyError { return true }
+        return isLocalFailure(error)
+    }
+
+    /// Whether `error` stopped a queue read on this side, saying nothing about the request itself:
+    /// a ``ComfyError/cancelled`` the caller did not ask for, which is how a new sign-in stops a
+    /// read, or a local failure. The bare error would name neither the request nor a minted key.
+    internal static func stoppedOnlyTheWait(_ error: any Error) -> Bool {
+        guard !Task.isCancelled else { return false }
+        if case .cancelled? = error as? ComfyError { return true }
+        return isLocalFailure(error)
+    }
+
+    /// A ``ComfyError/unknown(underlying:)`` that did not come from the queue: a token store error,
+    /// or a token refresh whose answer could not be used. A queue response that breaks the contract
+    /// is not one.
+    private static func isLocalFailure(_ error: any Error) -> Bool {
+        guard case .unknown(let underlying)? = error as? ComfyError else { return false }
+        return !(underlying is RouterInvalidResponseError)
     }
 
     /// `error` with the run's key on it when it is a ``RouterError``.
