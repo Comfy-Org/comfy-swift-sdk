@@ -401,6 +401,23 @@ let result = try await handle.result()
 
 `status()` and `cancel()` are single calls bounded by `RouterModels.defaultRequestTimeout` (60 s). `result()` and `events()` poll, so their `timeout:` defaults to `RouterModels.defaultTimeout` (660 s) — and because the first poll is always made, `timeout: 0` on either reads "look once". On `result()` that bound covers the polling; the result download itself is floored at 60 s (see *How the polling behaves*). Neither cancels when its bound runs out: the queue is the server's, and a local clock running out says nothing about it. Only `subscribe`, which submitted the request, cleans up after itself.
 
+**What will it cost?** `handle.estimate` is the quote Router sends with a fresh submit, as a `RouterCostEstimate`. Branch on `source`, because it decides which figures are set:
+
+```swift
+if let quote = handle.estimate {
+    switch quote.source {
+    case .exact:     print("about $\(quote.amount ?? "?")")
+    case .estimated: print("$\(quote.minAmount ?? "?") to $\(quote.maxAmount ?? "?")")
+    case .free:      print("free")
+    case .unknown:   print("no figure:", quote.reason ?? "not given")
+    }
+} else {
+    print("no quote available")   // not the same as free
+}
+```
+
+`nil` means **no quote is available, never "free"**: estimates are off for the caller, the submit was an idempotent replay, the quote could not be read, or the handle was rebuilt with `client.models.handle(_:requestId:)`. The quote is a list-price estimate, not the final charge; your workspace's usage and billing records have that. Dollar figures are decimal strings, so parse them with `Decimal` rather than `Double`.
+
 ### `handle` — rebuild after a relaunch
 
 ```swift
