@@ -19,10 +19,32 @@ enum ComfySDKInfo {
         return "\(product)/\(version) \(sdkToken)"
     }
 
-    static func sessionConfiguration(identity: ComfyClientIdentity? = nil) -> URLSessionConfiguration {
+    static let usageSourceHeaderName = "Comfy-Usage-Source"
+
+    /// The server drops a longer value, so sending one would lose the attribution silently.
+    static let maxUsageSourceBytes = 64
+
+    /// The value to send, or `nil` when `raw` is unset or not a sendable header value. Rejected whole
+    /// rather than repaired: the server matches known names, so an altered name attributes nothing.
+    static func usageSourceHeaderValue(_ raw: String?) -> String? {
+        guard let raw, !raw.isEmpty, raw.utf8.count <= maxUsageSourceBytes,
+              raw.utf8.allSatisfy({ (0x21...0x7E).contains($0) })
+        else { return nil }
+        return raw
+    }
+
+    static func sessionConfiguration(
+        identity: ComfyClientIdentity? = nil,
+        usageSource: String? = nil
+    ) -> URLSessionConfiguration {
         let configuration = URLSessionConfiguration.default
         var headers = configuration.httpAdditionalHeaders ?? [:]
         headers[clientHeaderName] = clientHeaderValue(identity: identity)
+        if let value = usageSourceHeaderValue(usageSource) {
+            headers[usageSourceHeaderName] = value
+        } else if usageSource != nil {
+            SDKLog.usageSourceIgnored()
+        }
         configuration.httpAdditionalHeaders = headers
         return configuration
     }

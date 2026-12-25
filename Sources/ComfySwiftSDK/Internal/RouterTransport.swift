@@ -35,6 +35,15 @@ internal actor RouterTransport {
     // file's run route uses. The alternative — a second transport type — is what would let the
     // two Router surfaces drift apart on auth, base URL or redirects.
     internal let session: URLSession
+
+    /// ``session`` without its `URLCache`, for the discovery reads. A request's cache policy
+    /// only stops the cache being read; the response would still be written to it.
+    internal private(set) lazy var uncachedSession: URLSession = {
+        let configuration = session.configuration
+        configuration.urlCache = nil
+        return URLSession(configuration: configuration)
+    }()
+
     internal let baseURL: URL
     internal let transport: Transport
 
@@ -102,8 +111,8 @@ internal actor RouterTransport {
     internal static let defaultMaximumAttempts = 32
 
     /// - Parameters:
-    ///   - session: The client's own `URLSession` — already carrying `X-Comfy-Client` from
-    ///     ``ComfySDKInfo/sessionConfiguration()``.
+    ///   - session: The client's own `URLSession` — already carrying `X-Comfy-Client`, and
+    ///     `Comfy-Usage-Source` when set, from ``ComfySDKInfo/sessionConfiguration(identity:usageSource:)``.
     ///   - baseURL: The Router host. ``RouterConstants/defaultBaseURL`` in production; a
     ///     redirect for tests and staging.
     ///   - transport: The client's ``Transport``, used purely for its credential handling.
@@ -197,6 +206,24 @@ internal actor RouterTransport {
     ///   three-segment `{provider}/{model}/{variant}` form, ``invalidModelIdReason``
     ///   otherwise.
     internal static func parseModelId(_ modelId: String) throws -> ModelPath {
+        switch checkedModelId(modelId) {
+        case .success(let path):
+            return path
+        case .failure(let rejection):
+            SDKLog.routerRejectedBeforeSend(reason: rejection.reason)
+            throw ComfyError.serverRejected(reason: .other(rejection.reason))
+        }
+    }
+
+    internal struct ModelIdRejection: Error {
+        let reason: String
+        static let malformed = ModelIdRejection(reason: invalidModelIdReason)
+        static let variant = ModelIdRejection(reason: invalidModelIdVariantReason)
+    }
+
+    /// ``parseModelId(_:)`` without its log line, which reports a call refused before sending
+    /// and so would be wrong for an ID the server sent.
+    internal static func checkedModelId(_ modelId: String) -> Result<ModelPath, ModelIdRejection> {
         let segments = modelId.components(separatedBy: "/")
 
         // The `{provider}/{model}[/{variant}]` form appears in the vendored spec's prose, but
@@ -209,11 +236,10 @@ internal actor RouterTransport {
         // `invalid_model_id` is the accurate answer for it. Guarded on every segment being
         // non-empty so that `a//b` reports as the malformed ID it is rather than as a variant.
         if segments.count == 3, !segments.contains(where: \.isEmpty) {
-            SDKLog.routerRejectedBeforeSend(reason: invalidModelIdVariantReason)
-            throw ComfyError.serverRejected(reason: .other(invalidModelIdVariantReason))
+            return .failure(.variant)
         }
 
-        guard segments.count == 2 else { throw invalidModelId() }
+        guard segments.count == 2 else { return .failure(.malformed) }
 
         // The contract's declared maxima for the two path parameters. Enforced client-side
         // because an unbounded segment is the one malformed shape with a cost beyond a wasted
@@ -230,14 +256,14 @@ internal actor RouterTransport {
             // `.` and `..` are refused rather than encoded: `%2E%2E` is not a traversal, but
             // it is also not a model, and passing it through would turn a caller's typo into
             // a `404` from a route it never meant to address.
-            guard !segment.isEmpty, segment != ".", segment != ".." else { throw invalidModelId() }
-            guard segment.unicodeScalars.count <= maxLength else { throw invalidModelId() }
+            guard !segment.isEmpty, segment != ".", segment != ".." else { return .failure(.malformed) }
+            guard segment.unicodeScalars.count <= maxLength else { return .failure(.malformed) }
             guard let escaped = segment.addingPercentEncoding(withAllowedCharacters: pathSegmentAllowed),
-                  !escaped.isEmpty else { throw invalidModelId() }
+                  !escaped.isEmpty else { return .failure(.malformed) }
             encoded.append(escaped)
         }
 
-        return ModelPath(provider: encoded[0], model: encoded[1])
+        return .success(ModelPath(provider: encoded[0], model: encoded[1]))
     }
 
     /// Whether `value` holds a `NaN` or an infinity anywhere inside it.
@@ -271,11 +297,6 @@ internal actor RouterTransport {
         case let object as [String: Any]: return object.values.contains(where: containsNonFiniteNumber)
         default: return false
         }
-    }
-
-    private static func invalidModelId() -> ComfyError {
-        SDKLog.routerRejectedBeforeSend(reason: invalidModelIdReason)
-        return ComfyError.serverRejected(reason: .other(invalidModelIdReason))
     }
 
     // MARK: - Idempotency key
@@ -752,8 +773,8 @@ internal actor RouterTransport {
     ///   re-sending the same key joins it.
     /// - `504 deadline_exceeded` — Comfy stopped holding the connection at its own bound while
     ///   the generation kept running; the same key collects it.
-    /// A result GET separately opts into `503 service_unavailable` with `Retry-After`,
-    /// which means the existing result is retained and another read can collect it.
+    /// The result GET and the discovery GETs separately opt into `503 service_unavailable` with
+    /// `Retry-After`: they are reads, so asking again dispatches and bills nothing.
     ///
     /// The `429` case below is not a third contract pairing but tolerance for an intermediary
     /// that adds `Retry-After` to a rate-limit answer of its own — see the comment on it.
@@ -765,7 +786,7 @@ internal actor RouterTransport {
     internal static func collectDelay(
         status: Int,
         error: RouterError,
-        allowsResultReadBackoff: Bool = false
+        allowsReadBackoff: Bool = false
     ) -> TimeInterval? {
         guard let retryAfter = error.retryAfter else { return nil }
 
@@ -781,9 +802,9 @@ internal actor RouterTransport {
         case 429: collectable = true
         case 409: collectable = error.errorType == .concurrencyLimitExceeded
         case 504: collectable = error.errorType == .deadlineExceeded
-        // A busy result GET with Retry-After keeps the original output. This
-        // pairing applies only to the result route, never a generation POST.
-        case 503: collectable = allowsResultReadBackoff && error.errorType == .serviceUnavailable
+        // A busy GET with Retry-After can simply be read again. This pairing applies only to
+        // the result and discovery reads, never a generation POST.
+        case 503: collectable = allowsReadBackoff && error.errorType == .serviceUnavailable
         default: collectable = false
         }
         guard collectable else { return nil }
@@ -1000,12 +1021,12 @@ internal actor RouterTransport {
     /// ``parseModelId(_:)`` and ``validatedRequestId(_:)`` — which is why composition goes
     /// through `percentEncodedPath` rather than `appendingPathComponent`.
     ///
-    /// `query` defaults to empty because the queued-delivery routes carry no SDK query items of
-    /// their own; only the run route does.
+    /// `path` is `nil` only for the catalog route, whose template names no model. `query` defaults
+    /// to empty because only the run and catalog routes carry SDK query items.
     internal static func routeURL(
         baseURL: URL,
         template: String,
-        path: ModelPath,
+        path: ModelPath? = nil,
         requestId: String? = nil,
         query: [URLQueryItem] = []
     ) throws -> URL {
@@ -1026,8 +1047,11 @@ internal actor RouterTransport {
         }
 
         var route = template
-            .replacingOccurrences(of: "{provider}", with: path.provider)
-            .replacingOccurrences(of: "{model}", with: path.model)
+        if let path {
+            route = route
+                .replacingOccurrences(of: "{provider}", with: path.provider)
+                .replacingOccurrences(of: "{model}", with: path.model)
+        }
         if let requestId {
             route = route.replacingOccurrences(of: "{request_id}", with: requestId)
         }

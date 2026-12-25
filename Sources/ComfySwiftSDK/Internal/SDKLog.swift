@@ -21,6 +21,10 @@ internal enum SDKLog {
         subsystem: "org.comfy.ComfySwiftSDK",
         category: "router"
     )
+    private static let configurationLogger = Logger(
+        subsystem: "org.comfy.ComfySwiftSDK",
+        category: "configuration"
+    )
 
     nonisolated(unsafe) internal static var _testSink: SDKLogSink?
 
@@ -114,6 +118,16 @@ internal enum SDKLog {
         )
     }
 
+    /// A `usageSource` that cannot be sent, so the client goes out unattributed. Takes no value:
+    /// the rejected text is the caller's and must not reach a public log line.
+    internal static func usageSourceIgnored() {
+        emit(
+            category: "configuration",
+            logger: configurationLogger,
+            "usageSource ignored: must be 1 to \(ComfySDKInfo.maxUsageSourceBytes) bytes of printable ASCII with no spaces"
+        )
+    }
+
     // MARK: - Comfy Router
     //
     // Nothing below ever takes the `Idempotency-Key`, the request body, the response body or
@@ -188,8 +202,8 @@ internal enum SDKLog {
         )
     }
 
-    /// A Comfy Router queue response whose envelope did not carry the field the contract
-    /// declares. `route` and `detail` are the SDK's own fixed strings, never response text.
+    /// A Comfy Router queue or discovery response whose envelope did not carry the field the
+    /// contract declares. `route` and `detail` are the SDK's own fixed strings, never response text.
     internal static func routerInvalidResponse(route: String, detail: String) {
         emit(
             category: "router",

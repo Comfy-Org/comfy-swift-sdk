@@ -481,6 +481,135 @@ struct RouterErrorMappingTests {
         )
     }
 
+    // MARK: - upstream_detail and refusal_category
+
+    private static let policyHeaders = ["X-Comfy-Error-Type": "content_policy_violation"]
+
+    @Test func upstream_detail_reads_body_then_header() {
+        let body = #"{"detail":"d","error_type":"invalid_input","upstream_detail":" from body "}"#
+        let header = ["X-Comfy-Upstream-Detail": " from header "]
+
+        #expect(Self.makeError(status: 400, body: body).upstreamDetail == "from body")
+        #expect(Self.makeError(status: 400, headers: header).upstreamDetail == "from header")
+        #expect(Self.makeError(status: 400, headers: header, body: body).upstreamDetail == "from body")
+        // A blank or mistyped body value says nothing, so the header still answers.
+        for unusable in [#""  ""#, "null", "7"] {
+            #expect(
+                Self.makeError(
+                    status: 400, headers: header, body: #"{"upstream_detail":\#(unusable)}"#
+                ).upstreamDetail == "from header"
+            )
+        }
+    }
+
+    @Test func refusal_category_reads_body_then_header() {
+        let body = #"{"error_type":"content_policy_violation","refusal_category":" real_person "}"#
+        let header = ["X-Comfy-Refusal-Category": " copyright "]
+        let both = header.merging(Self.policyHeaders) { $1 }
+
+        #expect(Self.makeError(status: 400, body: body).refusalCategory == .realPerson)
+        #expect(Self.makeError(status: 400, headers: both).refusalCategory == .copyright)
+        #expect(Self.makeError(status: 400, headers: both, body: body).refusalCategory == .realPerson)
+    }
+
+    @Test func absent_or_blank_refusal_fields_read_as_nil() {
+        let blankHeaders = Self.policyHeaders.merging(
+            ["X-Comfy-Upstream-Detail": " \t", "X-Comfy-Refusal-Category": ""]
+        ) { $1 }
+        for error in [
+            Self.makeError(status: 400, headers: Self.policyHeaders, body: #"{"detail":"d"}"#),
+            Self.makeError(
+                status: 400,
+                headers: blankHeaders,
+                body: #"{"upstream_detail":" \n ","refusal_category":"  "}"#
+            )
+        ] {
+            #expect(error.errorType == .contentPolicyViolation)
+            #expect(error.upstreamDetail == nil)
+            #expect(error.refusalCategory == nil)
+        }
+    }
+
+    @Test func refusal_fields_are_capped() {
+        // Two scalars per grapheme, so a cap counted in `Character`s would keep twice as many.
+        let long = String(repeating: "e\u{0301}", count: 5000)
+        let error = Self.makeError(
+            status: 400,
+            headers: Self.policyHeaders,
+            body: #"{"upstream_detail":"\#(long)","refusal_category":"\#(long)"}"#
+        )
+        #expect(error.upstreamDetail?.unicodeScalars.count == 256)
+        #expect(error.refusalCategory?.rawValue.unicodeScalars.count == 128)
+
+        // The contract's own 200-character maximum passes through whole.
+        let longest = String(repeating: "y", count: 200)
+        #expect(
+            Self.makeError(status: 400, body: #"{"upstream_detail":"\#(longest)"}"#)
+                .upstreamDetail == longest
+        )
+    }
+
+    @Test func refusal_fields_replace_control_and_format_scalars() {
+        // CR/LF, U+2028, an ANSI escape and a bidi override, JSON-escaped in the body.
+        let hostile = #"a\r\nb\u2028c\u001b[31md\u202ee"#
+        let error = Self.makeError(
+            status: 400,
+            headers: Self.policyHeaders,
+            body: #"{"upstream_detail":"\#(hostile)","refusal_category":"\#(hostile)"}"#
+        )
+        #expect(error.upstreamDetail == "a..b.c.[31md.e")
+        #expect(error.refusalCategory?.rawValue == "a..b.c.[31md.e")
+    }
+
+    @Test func refusal_category_is_dropped_by_the_initializer_outside_content_policy() {
+        func category(_ errorType: RouterErrorType) -> RouterRefusalCategory? {
+            RouterError(
+                errorType: errorType, httpStatus: 400, detail: "d",
+                idempotencyKey: nil, refusalCategory: .copyright
+            ).refusalCategory
+        }
+        #expect(category(.invalidInput) == nil)
+        #expect(category(.contentPolicyViolation) == .copyright)
+    }
+
+    @Test func refusal_category_vocabulary_and_unknown_value() {
+        #expect(
+            RouterRefusalCategory.known.map(\.rawValue)
+                == ["real_person", "copyright", "sexual", "violence", "minor_safety"]
+        )
+        let error = Self.makeError(
+            status: 400,
+            headers: Self.policyHeaders,
+            body: #"{"refusal_category":"future_reason"}"#
+        )
+        #expect(error.refusalCategory == RouterRefusalCategory(rawValue: "future_reason"))
+        #expect(error.refusalCategory?.rawValue == "future_reason")
+    }
+
+    @Test func refusal_category_is_ignored_outside_content_policy() {
+        let error = Self.makeError(
+            status: 400,
+            headers: ["X-Comfy-Refusal-Category": "copyright"],
+            body: #"{"error_type":"invalid_input","refusal_category":"real_person"}"#
+        )
+        #expect(error.errorType == .invalidInput)
+        #expect(error.refusalCategory == nil)
+    }
+
+    @Test func description_flags_upstream_detail_without_its_text() {
+        let error = Self.makeError(
+            status: 400,
+            headers: Self.policyHeaders,
+            body: #"{"detail":"d","upstream_detail":"private reason","refusal_category":"real_person"}"#
+        )
+        for rendered in [error.description, error.debugDescription, "\(ComfyError.router(error))"] {
+            #expect(!rendered.contains("private reason"))
+            #expect(rendered.contains("upstreamDetail: present"))
+            #expect(rendered.contains("refusalCategory: real_person"))
+        }
+        #expect(!Self.makeError(status: 400).description.contains("upstreamDetail"))
+    }
+
     // MARK: - Body parsing
 
     @Test func validation_array_body_parses_into_details() {
@@ -953,10 +1082,12 @@ struct RouterErrorMappingTests {
 
     // MARK: - Route constants
 
-    /// The two constants the drift check pins to the spec. Asserted here too so
+    /// Constants the drift check pins to the spec. Asserted here too so
     /// a change to them fails `swift test`, not only the Python job.
     @Test func route_constants_match_the_vendored_spec() {
         #expect(RouterConstants.runPathTemplate == "/v2/models/{provider}/{model}")
+        #expect(RouterConstants.catalogPathTemplate == "/v2/models")
+        #expect(RouterConstants.schemaPathTemplate == "/v2/models/{provider}/{model}/openapi.json")
         #expect(RouterConstants.defaultBaseURL.absoluteString == "https://api.comfy.org")
     }
 

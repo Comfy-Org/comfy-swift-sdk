@@ -220,6 +220,42 @@ public enum RouterErrorType: Sendable, Equatable, Hashable {
     public static let known: [RouterErrorType] = wire.map(\.0)
 }
 
+/// Why a content-policy refusal was raised, as Router's own vocabulary — never provider text.
+///
+/// An open wrapper rather than an enum: a category added upstream keeps its wire value in
+/// ``rawValue`` instead of failing to decode, so compare against the members below and treat
+/// anything else as "refused, for a reason this SDK version does not name".
+public struct RouterRefusalCategory: RawRepresentable, Sendable, Hashable {
+
+    /// The wire value. Decoded from a response it is trimmed, bounded in length, and has control
+    /// and format characters replaced with `.`; otherwise it is exactly as sent.
+    public let rawValue: String
+
+    public init(rawValue: String) {
+        self.rawValue = rawValue
+    }
+
+    /// The request involved a real person's likeness.
+    public static let realPerson = RouterRefusalCategory(rawValue: "real_person")
+
+    /// The request involved protected intellectual property.
+    public static let copyright = RouterRefusalCategory(rawValue: "copyright")
+
+    /// The request was refused as sexual content.
+    public static let sexual = RouterRefusalCategory(rawValue: "sexual")
+
+    /// The request was refused as violent content.
+    public static let violence = RouterRefusalCategory(rawValue: "violence")
+
+    /// The request was refused on minor-safety grounds.
+    public static let minorSafety = RouterRefusalCategory(rawValue: "minor_safety")
+
+    /// Every category this SDK version names, in the vendored spec's order.
+    public static let known: [RouterRefusalCategory] = [
+        .realPerson, .copyright, .sexual, .violence, .minorSafety
+    ]
+}
+
 /// One model-level validation failure from a Router `422`, in the FastAPI `detail[]` form.
 ///
 /// ``type`` carries the *specific* provider reason (`missing`, `image_too_small`,
@@ -395,6 +431,35 @@ public struct RouterError: Error, Sendable {
     /// under-claiming: `false` only makes a caller assume the call ran and was billed.
     public let replayed: Bool
 
+    /// A short, sanitized reason for the refusal, or `nil` when the response carried none.
+    ///
+    /// The contract has Router send it only for ``RouterErrorType/invalidInput`` and
+    /// ``RouterErrorType/contentPolicyViolation``, when the partner provider's own `4xx` — or a
+    /// `2xx` wrapping a rejected generation — gave a reason Router can repeat. A queued request
+    /// may also carry Router's own one-sentence reason for refusing it before dispatch. Not
+    /// every provider's reason is read, so expect `nil` even for those two buckets. The SDK keeps
+    /// whatever reason a response carries, so a value here does not itself imply either bucket.
+    ///
+    /// This is a human-readable hint, not a machine-parsed value: branch on ``errorType``.
+    ///
+    /// A queued request from a zero-data-retention workspace loses the reason after its first
+    /// collect; later reads report the same ``errorType`` with `nil` here. A failure that
+    /// ``RouterRequestHandle/result(timeout:)`` or `subscribe` throws from the status reading is
+    /// not itself a collect, so catching one does not mean Router has dropped the reason.
+    ///
+    /// Decoded from a response it is trimmed, never blank, bounded in length, and has control
+    /// and format characters replaced with `.`. Kept out of ``description``, which only says
+    /// whether it is present.
+    public let upstreamDetail: String?
+
+    /// Why a content-policy refusal was raised, or `nil` when the response did not say.
+    ///
+    /// Only ever set alongside ``RouterErrorType/contentPolicyViolation``, only on the
+    /// synchronous route (``RouterModels/run(_:input:idempotencyKey:timeout:)``), and only where
+    /// the deployment enables it — a queued request's failure does not carry it. Treat `nil` as
+    /// "not stated", never as "no particular reason".
+    public let refusalCategory: RouterRefusalCategory?
+
     /// The usable form of a caller-supplied `Idempotency-Key`, or `nil` when there is none.
     ///
     /// Trims HTTP OWS — space and horizontal tab — because that is what HTTP strips around a
@@ -444,7 +509,9 @@ public struct RouterError: Error, Sendable {
         requestId: String? = nil,
         retryAfter: TimeInterval? = nil,
         idempotencyKey: String?,
-        replayed: Bool = false
+        replayed: Bool = false,
+        upstreamDetail: String? = nil,
+        refusalCategory: RouterRefusalCategory? = nil
     ) {
         self.errorType = errorType
         self.httpStatus = httpStatus
@@ -458,6 +525,10 @@ public struct RouterError: Error, Sendable {
         // than of one construction path, so a directly-built error cannot claim a replay —
         // and a billing-relevant "not charged again" — with nothing to have replayed from.
         self.replayed = self.idempotencyKey != nil && replayed
+        self.upstreamDetail = upstreamDetail
+        // Gated here for the same reason as `replayed`: the documented pairing holds however the
+        // error was built.
+        self.refusalCategory = self.errorType == .contentPolicyViolation ? refusalCategory : nil
     }
 }
 
@@ -485,6 +556,11 @@ extension RouterError: CustomStringConvertible, CustomDebugStringConvertible {
         if let retryAfter { parts.append("retryAfter: \(retryAfter)s") }
         if replayed { parts.append("replayed") }
         if !validationErrors.isEmpty { parts.append("validationErrors: \(validationErrors.count)") }
+        if let refusalCategory {
+            parts.append("refusalCategory: \(Self.loggable(refusalCategory.rawValue))")
+        }
+        // Presence only: the text is provider-authored and may describe the caller's input.
+        if upstreamDetail != nil { parts.append("upstreamDetail: present") }
         parts.append("detail: \(Self.loggable(detail))")
         return parts.joined(separator: ", ") + ")"
     }
@@ -498,7 +574,7 @@ extension RouterError: CustomStringConvertible, CustomDebugStringConvertible {
     /// whole log lines at the exact call site this conformance exists to make safe. Length is
     /// bounded too, so one field cannot crowd out the rest of the line; the full value stays
     /// readable on the property itself.
-    private static func loggable(_ value: String) -> String {
+    static func loggable(_ value: String) -> String {
         let sanitised = String(String.UnicodeScalarView(
             value.unicodeScalars.prefix(renderedFieldMaxLength).map { scalar in
                 Self.unsafeInLogLine.contains(scalar) ? "." : scalar

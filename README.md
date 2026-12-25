@@ -35,6 +35,7 @@ no Combine — just structured concurrency. It powers the **Comfy Go** iOS app.
 - **Authenticate** — an API key, or "Sign in with Comfy" OAuth (authorization-code + PKCE)
 - **Run a Comfy Router model** — `client.models.run("bfl/flux-2-pro", input: [...])`, one synchronous call, idempotency-keyed
 - **Queue a Comfy Router model** — `client.models.submit` / `subscribe` / `handle`, poll-authoritative queued delivery with an event stream
+- **Discover Comfy Router models** — `client.models.list()` walks the live catalog, `client.models.schema(_:etag:)` reads one model's schemas
 
 ## Requirements
 
@@ -238,6 +239,20 @@ the same `clientIdentity:` argument. Each run of characters that are not valid i
 either end, so `1.4.0 (77)` is sent as `1.4.0-77`. Each value is cut to 64 characters, and an identity
 whose product or version ends up empty is left out.
 
+To attribute calls to a product surface, pass `usageSource:`, which is sent verbatim in the
+`Comfy-Usage-Source` header:
+
+```swift
+let client = ComfyCloudClient(apiKey: "your-api-key", usageSource: "comfy-ios")
+```
+
+The client initializers, `ComfyAuth.signIn` and `ComfyAuth.restoreClient` accept it. The header goes
+out on every request the client makes, on both the Comfy Router and workflow surfaces, and is absent
+unless you set it. The one-time code exchange during sign-in happens before the client exists, so it
+does not carry the header. The value must be 1 to 64 bytes of printable ASCII with no spaces; anything
+else is ignored, no header is sent, and the SDK logs that it was ignored, without the value. Name the
+surface, never the user.
+
 ## Projects
 
 A Comfy Cloud workspace can hold several projects. A run acts in the workspace's default project
@@ -301,7 +316,7 @@ print("Image URL:", result.output["images"][0]["url"].stringValue ?? "")
 
 **One key per call, and what a replay means.** Every run is sent under an `Idempotency-Key` — a fresh lowercase UUID unless you pass `idempotencyKey:`. The guarantee is a *billing* one: **a key is charged at most once.** Re-running under the same key is answered from that key's 24-hour record (`result.replayed == true`, not billed again) or, while the original generation is still in flight, collects that generation rather than starting a second one. Keys are scoped to the **workspace** your credential carries rather than to you, so a key you supply must be unique across that whole workspace — a colleague reusing the same string is answered from your record, or refused `409` if their request differs.
 
-The SDK re-sends under the same key by itself for the two answers the contract says a re-send collects, each only when the response carried a `Retry-After` and what is left of your `timeout` covers both that wait and a short budget for the re-send to answer in: a `409 concurrency_limit_exceeded` and a `504 deadline_exceeded`. When the wait would fit but leave too little behind it, the `RouterError` already in hand is thrown instead — it names the request id and the key, so you know the generation is still collectable, which a bare client-side timeout would not tell you. Those are the only two responses the contract declares `Retry-After` on — a `429` carries none, so it is terminal in practice, and the SDK honours one only if some intermediary adds it. It never re-sends after a transport failure or a client-side timeout — that outcome is unknown, and re-sending blind is your call to make, not the SDK's.
+The SDK re-sends under the same key by itself for the two answers the contract says a re-send collects, each only when the response carried a `Retry-After` and what is left of your `timeout` covers both that wait and a short budget for the re-send to answer in: a `409 concurrency_limit_exceeded` and a `504 deadline_exceeded`. When the wait would fit but leave too little behind it, the `RouterError` already in hand is thrown instead — it names the request id and the key, so you know the generation is still collectable, which a bare client-side timeout would not tell you. A `429` that carries a `Retry-After`, as Router sends on `rate_limited`, is waited out and re-sent under the same budget rule; a `429` without one is thrown straight away. It never re-sends after a transport failure or a client-side timeout — that outcome is unknown, and re-sending blind is your call to make, not the SDK's.
 
 **The 660-second default.** `RouterModels.defaultTimeout` is 660 s, deliberately a minute *above* Router's own 10-minute server deadline. A shorter client bound would give up first, turning the `504 deadline_exceeded` the server was about to send — which the collect loop handles — into a client-side timeout whose outcome nobody knows. The value is set on the request, not the session: `URLSession`'s 60-second idle default would otherwise cut a silent hold long before the model answered. It is spent from once, as a deadline — a re-send after a collect wait or a credential refresh inherits what is left of the budget rather than restarting it — and that deadline is measured on a **monotonic clock**, so an NTP correction mid-run neither extends your bound nor aborts a healthy generation. `timeout` must be between 1 second and 24 hours; a sub-second budget is refused outright rather than spent on one request too short to answer in.
 
@@ -309,7 +324,30 @@ The SDK re-sends under the same key by itself for the two answers the contract s
 
 Re-running with the same `input` produces byte-identical request bytes across app launches — the SDK serialises with sorted keys precisely so that a relaunch collects the replay instead of tripping the `409 invalid_input` that a re-used key with a *differing* request earns.
 
-**Errors.** Router failures arrive as `ComfyError.router(RouterError)` with a spec-declared `errorType` to branch on — `.invalidInput`, `.insufficientCredits`, `.modelNotFound`, `.notEnabled`, `.deadlineExceeded` and the rest — plus `detail`, `validationErrors` for a `422`, `requestId` to quote in a support request, and the `idempotencyKey` the call ran under. A malformed model ID throws `ComfyError.serverRejected(reason: .other("invalid_model_id"))` *before* any request goes out. The catalog's IDs are exactly two segments: the `{provider}/{model}/{variant}` form that appears in the contract's prose is not addressable on this route, and is refused with its own identifier, `"invalid_model_id_variant_unsupported"`.
+**Errors.** Router failures arrive as `ComfyError.router(RouterError)` with a spec-declared `errorType` to branch on — `.invalidInput`, `.insufficientCredits`, `.modelNotFound`, `.notEnabled`, `.deadlineExceeded` and the rest — plus `detail`, `validationErrors` for a `422`, `requestId` to quote in a support request, and the `idempotencyKey` the call ran under. When Router sends them, `upstreamDetail` carries a short human-readable reason for an `.invalidInput` or `.contentPolicyViolation`, and `refusalCategory` names why a synchronous run was refused on content-policy grounds (`.realPerson`, `.copyright`, …); both are often `nil`, so keep branching on `errorType`. A malformed model ID throws `ComfyError.serverRejected(reason: .other("invalid_model_id"))` *before* any request goes out. The catalog's IDs are exactly two segments: the `{provider}/{model}/{variant}` form that appears in the contract's prose is not addressable on this route, and is refused with its own identifier, `"invalid_model_id_variant_unsupported"`.
+
+## Comfy Router — model discovery (`list` / `schema`)
+
+Ask Router what it serves instead of shipping a model list in your app:
+
+```swift
+for try await model in client.models.list() where !model.isRealtime {
+    print(model.id)   // "bfl/flux-2-pro" — pass it straight to `run`
+}
+```
+
+`list()` sends nothing until you iterate it, then follows the catalog page by page to its end. For a "load more" button, read one page at a time with `list(cursor:limit:).page()`, which returns `data`, `hasMore`, `nextCursor`, the `limit` actually served and `requestId`. The server defaults to 20 models a page and clamps above 100. A short page does not mean the catalog has ended; only `hasMore == false` does. Each entry also carries `billing`, `schemaEtag` and `isRealtime` — a realtime model cannot be passed to `run` — and `fields` holds the whole entry as the server sent it.
+
+`schema(_:)` returns one model's input and output schemas as an OpenAPI document. Store its `etag` and pass it back to skip the download while nothing has changed:
+
+```swift
+let result = try await client.models.schema("bfl/flux-2-pro", etag: savedEtag)
+if let document = result.document {
+    save(document, etag: result.etag)
+}   // otherwise result.isUnchanged — your copy is current
+```
+
+The SDK keeps no cache of either. Both calls use the same credential, host and `ComfyError.router` errors as `run`, with an unknown model reported as `.modelNotFound`. `timeout:` defaults to 30 seconds and applies to each page request rather than to a whole walk.
 
 ## Comfy Router — queued delivery (`submit` / `subscribe` / `handle`)
 
@@ -356,7 +394,7 @@ let result = try await handle.result()
 
 | | |
 |---|---|
-| `handle.status(timeout:)` | one authoritative poll, as a `RouterRequestStatus` (`state`, `queuePosition`, `errorType`, `retryAfter`) |
+| `handle.status(timeout:)` | one authoritative poll, as a `RouterRequestStatus` (`state`, `queuePosition`, `errorType`, `retryAfter`, `upstreamDetail`) |
 | `handle.result(timeout:)` | poll to completion, then return the provider's own payload — the same `RouterRunResult` `run` returns |
 | `handle.cancel(timeout:)` | ask the server to cancel, as a **`PUT`** — the contract's own spelling |
 | `handle.events(timeout:)` | the poll loop with its observations exposed — an `AsyncThrowingStream` yielding the first observation, every change of state or queue position, and the completion |
@@ -387,7 +425,7 @@ The SDK composes every queue URL from the contract's own route templates. It doe
 
 Every terminal outcome reads `COMPLETED` on the status route — a provider failure, a content refusal, and a cancellation that took effect alike. What tells them apart is `error_type`. So:
 
-- `subscribe` and `handle.result()` **throw** it, as `ComfyError.router(RouterError)` with the matching `errorType`. These are the calls that *collect*, so a `200` from the result route is never handed back as success when the completion reported a failure.
+- `subscribe` and `handle.result()` **throw** it, as `ComfyError.router(RouterError)` with the matching `errorType`. These are the calls that *collect*, so a `200` from the result route is never handed back as success when the completion reported a failure. A failure the status reading already reported is thrown without fetching the result route, so for a zero-data-retention workspace that throw is not the first collect that makes Router drop `upstreamDetail`.
 - `handle.status()` and `handle.events()` **report** it: `errorType` carries the bucket on the observation. These are *views of the queue's progress* — reading a status is how you discover a failure, so failing the read would leave nowhere to discover it from. Same split as the Python and TypeScript SDKs. `events()` can still throw for things that are not the request's own outcome: a transport failure, an elapsed `timeout`, a cancelled task.
 
 `handle.cancel()` returns `.cancellationRequested` (`202`) or `.alreadyCompleted` (`409` or legacy `400`). If the request is already marked for dispatch, it throws `ComfyError.unknown` wrapping a `RouterRequestDetached` with the handle. Use `status()` to confirm the final outcome.
@@ -405,6 +443,29 @@ A budget that ran out while the *polls themselves* were failing is the one case 
 `submit` accepts a `200`, `201` or `202` as an acceptance — what actually proves one is the `request_id` in the body, and a `2xx` without one throws rather than handing back a handle that addresses nothing. Each `submit` call mints one fresh lowercase-UUID `Idempotency-Key` and every re-send *inside that call* reuses it, so a `409 concurrency_limit_exceeded` collects the enqueue already in flight rather than queueing a second run. Pass `idempotencyKey:` to supply your own. A result collected through a handle that `client.models.handle(_:requestId:)` rebuilt reports `result.idempotencyKey == nil` — that handle never made a submit, so there is no key it could report.
 
 The Router contract is vendored at [`spec/router-openapi.yaml`](spec/router-openapi.yaml) and pinned by `Scripts/contract/check_router_contract.py`, separately from the ComfyUI contract the workflow surface uses.
+
+## Rate limits
+
+The workflow surface and Comfy Router report a rate limit as different errors: `ComfyError.rateLimited(retryAfter:)` and `ComfyError.router` with `errorType == .rateLimited`. `ComfyError.rateLimit` reads both as one `RateLimited` value, so a single `catch` handles either:
+
+```swift
+do {
+    let job = try await client.submit(request)
+    let result = try await client.models.run("bfl/flux-2-pro", input: ["prompt": "a cat"])
+} catch let error as ComfyError {
+    guard let limit = error.rateLimit else { throw error }
+    if let delay = limit.retryAfter {
+        print("rate limited, retry in \(delay)s")
+    } else {
+        print("rate limited, no delay advised")   // choose your own backoff
+    }
+    print("request id:", limit.requestId ?? "none")   // Router only
+}
+```
+
+`retryAfter` is a whole number of seconds from 1 to 604,800 (seven days), or `nil` when the server sent no usable delta-seconds `Retry-After`. It is never defaulted to `0`, so do not read `nil` as "retry now". Router sends `Retry-After` when you have spent your own request allowance, but when a model provider throttled the call it sends one only if the provider did, so handle `nil` there too. Router calls already wait out a `Retry-After` and re-send when it fits what is left of `timeout`, so a Router rate limit that carries one usually reaches you because the wait did not fit. `requestId` is always `nil` for the workflow surface.
+
+Router's other `429` answers, `.concurrencyLimitExceeded` and `.queueBacklogFull`, are not rate limits and `rateLimit` is `nil` for them: they clear when your own calls finish. Branch on `RouterError.errorType` to handle those.
 
 ## Status
 
@@ -448,7 +509,8 @@ A Swift package cannot read its own version at runtime, so the version the SDK r
 that has to be bumped by hand:
 
 1. In a PR, set `ComfySDKInfo.version` in `Sources/ComfySwiftSDK/Internal/ComfySDKInfo.swift` and the
-   `from:` version under [Install](#install) to the new release, and merge it.
+   `from:` version under [Install](#install) to the new release, move the `[Unreleased]` entries in
+   [`CHANGELOG.md`](CHANGELOG.md) under a heading for that version, and merge it.
 2. On the merged commit, run `Scripts/release/check_sdk_version.sh <version>`. It must pass before you
    tag: consumers can resolve a tag as soon as it is pushed.
 3. Tag that commit `<version>` (no `v` prefix), push the tag, and publish the GitHub release.

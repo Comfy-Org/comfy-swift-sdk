@@ -81,7 +81,7 @@ public protocol ComfyTokenStore: Sendable {
     /// Persists a fresh token triple, replacing any previously stored tokens.
     ///
     /// Called by the SDK after a successful silent refresh. A thrown error is treated as a genuine
-    /// persistence failure by ``ComfyAuth/restoreClient(store:config:clientIdentity:)`` and surfaced as
+    /// persistence failure by ``ComfyAuth/restoreClient(store:config:clientIdentity:usageSource:)`` and surfaced as
     /// ``ComfyError/unknown(underlying:)`` — never as an auth error.
     func save(_ tokens: ComfyStoredTokens) async throws
 
@@ -94,7 +94,7 @@ public protocol ComfyTokenStore: Sendable {
 ///
 /// Instead of hand-writing the four closures of
 /// ``ComfyCredential/oauthRefreshable(tokenProvider:refreshProvider:tokenStore:expiryProvider:)``
-/// over your storage, inject a ``ComfyTokenStore`` and let ``restoreClient(store:config:clientIdentity:)`` adapt
+/// over your storage, inject a ``ComfyTokenStore`` and let ``restoreClient(store:config:clientIdentity:usageSource:)`` adapt
 /// it. The returned client owns proactive and 401-triggered refresh; each refresh is written back
 /// through the store's ``ComfyTokenStore/save(_:)``.
 public enum ComfyAuth {
@@ -130,12 +130,16 @@ public enum ComfyAuth {
     ///     ``OAuthClientConfig/comfyIOS``.
     ///   - clientIdentity: The app embedding the SDK, sent in the `X-Comfy-Client` header. See
     ///     ``ComfyClientIdentity``.
+    ///   - usageSource: The product surface the returned client's calls come from, sent in the
+    ///     `Comfy-Usage-Source` header. See
+    ///     ``ComfyCloudClient/init(credential:config:routerBaseURL:projectId:clientIdentity:usageSource:)``.
     /// - Returns: A refreshable client, or `nil` if `store` holds no usable session.
     /// - Throws: Rethrows any error from the initial ``ComfyTokenStore/load()``.
     public static func restoreClient(
         store: ComfyTokenStore,
         config: OAuthClientConfig = .comfyIOS,
-        clientIdentity: ComfyClientIdentity? = nil
+        clientIdentity: ComfyClientIdentity? = nil,
+        usageSource: String? = nil
     ) async throws -> ComfyCloudClient? {
         guard let stored = try await store.load(), !stored.accessToken.isEmpty else {
             return nil
@@ -143,7 +147,8 @@ public enum ComfyAuth {
         return ComfyCloudClient(
             credential: makeRefreshableCredential(store: store, initialExpiry: stored.expiresAt),
             config: config,
-            clientIdentity: clientIdentity
+            clientIdentity: clientIdentity,
+            usageSource: usageSource
         )
     }
 
