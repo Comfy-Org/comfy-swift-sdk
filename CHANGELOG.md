@@ -16,5 +16,14 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
 - `ComfyClientIdentity`: an optional argument on the client initializers, the OAuth code exchange,
   and `ComfyAuth.signIn` / `restoreClient` that adds your app's name and version to the
   `X-Comfy-Client` header.
+- `RouterError.upstreamDetail` and `RouterRequestStatus.upstreamDetail`: a short, human-readable
+  reason for a refused Router request, when Router sends one.
+- `RouterError.refusalCategory` and `RouterRefusalCategory`: why a synchronous Router run was
+  refused on content-policy grounds, when Router says so.
+
+### Changed
+
+- `RouterRequestStatus` has a log-safe `description` that reports whether `upstreamDetail` is
+  present without printing it.
 
 [Unreleased]: https://github.com/Comfy-Org/comfy-swift-sdk/compare/0.6.0...HEAD
