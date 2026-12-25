@@ -23,9 +23,12 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
   reason for a refused Router request, when Router sends one.
 - `RouterError.refusalCategory` and `RouterRefusalCategory`: why a synchronous Router run was
   refused on content-policy grounds, when Router says so.
+- `client.realtime.connect(_:idToken:protocols:timeout:)`: opens a live WebSocket session with a
+  Comfy Router realtime model and returns a `RouterRealtimeSession` to send, receive and close.
+  `RouterRealtimeFrame`, `RouterRealtimeClose` and `RouterRealtimeCloseCode` describe its messages
+  and how it ended.
 - `RouterRealtimeConnection`: a typed form of the `realtime` block Comfy Router publishes on a
-  realtime model's catalog entry. Groundwork for opening realtime sessions; nothing in the public
-  API returns it yet.
+  realtime model's catalog entry, available as `RouterRealtimeSession.connection`.
 
 ### Changed
 

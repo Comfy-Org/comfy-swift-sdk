@@ -166,6 +166,15 @@ internal enum SDKLog {
         )
     }
 
+    /// A realtime upgrade the server answered with something other than a `101`.
+    internal static func routerRealtimeRefused(status: Int, errorType: RouterErrorType) {
+        emit(
+            category: "router",
+            logger: routerLogger,
+            "router.realtime refused status=\(status) type=\(loggableType(errorType))"
+        )
+    }
+
     /// One status poll that failed transiently and will be retried on the next schedule tick.
     ///
     /// Distinct from ``routerCollectRetry(status:errorType:retryAfter:)`` because nothing is

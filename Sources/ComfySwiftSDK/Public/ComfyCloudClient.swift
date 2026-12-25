@@ -34,6 +34,12 @@ public final class ComfyCloudClient: Sendable {
     /// authenticates both.
     public let models: RouterModels
 
+    /// Live sessions with Comfy Router's realtime models —
+    /// `client.realtime.connect("google/genie-4")`.
+    ///
+    /// Uses the same host, credential and session as ``models``.
+    public let realtime: RouterRealtime
+
     /// The credential this client authenticates with. Internal so tests can assert the *mode* a
     /// factory produced (e.g. that ``ComfyAuth/signIn(presenter:store:config:clientIdentity:usageSource:)`` returns an
     /// ``ComfyCredential/oauthRefreshable(tokenProvider:refreshProvider:tokenStore:expiryProvider:)``
@@ -57,7 +63,7 @@ public final class ComfyCloudClient: Sendable {
     ///     with ``buildAuthorizationRequest(config:)`` / ``exchangeAuthorizationCode(_:codeVerifier:config:clientIdentity:)``
     ///     (available as ``OAuthAuthorizationRequest/config``). Defaults to ``OAuthClientConfig/comfyIOS``;
     ///     ignored for non-refreshable credentials.
-    ///   - routerBaseURL: The host ``models`` posts model runs to. Defaults to
+    ///   - routerBaseURL: The host ``models`` and ``realtime`` send to. Defaults to
     ///     ``RouterModels/defaultBaseURL`` (`https://api.comfy.org`); override it to point the
     ///     Router surface at a staging host or a test stub. It does **not** move the workflow
     ///     surface, which stays on `https://cloud.comfy.org`. Every run stamps this client's
@@ -124,14 +130,13 @@ public final class ComfyCloudClient: Sendable {
         self.reattachCoordinator = ReattachCoordinator(transport: transport)
         // Shares the session — and so the `X-Comfy-Client` and `Comfy-Usage-Source` headers — and the
         // transport, which is where credential injection and the OAuth refresh live. Only the base URL differs.
-        self.models = RouterModels(
+        let router = RouterTransport(
+            session: session,
             baseURL: routerBaseURL,
-            transport: RouterTransport(
-                session: session,
-                baseURL: routerBaseURL,
-                transport: transport
-            )
+            transport: transport
         )
+        self.models = RouterModels(baseURL: routerBaseURL, transport: router)
+        self.realtime = RouterRealtime(transport: router)
     }
 
     /// Creates a client authenticated with an API key.
