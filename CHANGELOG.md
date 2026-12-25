@@ -14,6 +14,9 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
   same `RouterRunResult`, whose new `handedOff` says it did. `timeout:` still bounds the whole call;
   if it elapses after the handoff, the error wraps a `RouterRequestDetached` carrying the handle, and
   nothing is cancelled. Off by default, when no `Prefer` header is sent.
+- `RouterRequestHandle.estimate`, `RouterCostEstimate` and `RouterCostEstimateSource`: the
+  list-price cost quote Router sends with a fresh queued submit. `nil` means no quote is
+  available, never "free".
 - `RateLimited` and `ComfyError.rateLimit`: one typed view of a `rate_limited` refusal, with
   `retryAfter` and `requestId`, whether it came from the workflow surface
   (`ComfyError.rateLimited`) or from Comfy Router (`ComfyError.router`). The errors the SDK throws

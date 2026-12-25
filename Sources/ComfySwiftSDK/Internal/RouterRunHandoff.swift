@@ -26,6 +26,8 @@ extension RouterTransport {
         /// ``queueRequestId`` percent-encoded as one path segment.
         let encodedQueueRequestId: String
         let queuePosition: Int?
+        /// The cost quote on the `202`, or `nil` when it carried none this SDK can read.
+        let estimate: RouterCostEstimate?
         /// The `X-Comfy-Request-Id` of the `202`, or `nil` when it carried none.
         let runRequestId: String?
         /// Whether the `202` was itself a replay of an earlier handoff under the same key.
@@ -57,6 +59,7 @@ extension RouterTransport {
             queueRequestId: queueRequestId,
             encodedQueueRequestId: encoded,
             queuePosition: root["queue_position"].intValue,
+            estimate: RouterCostEstimate(json: root["estimate"]),
             runRequestId: metadata.requestId,
             replayed: metadata.replayed
         )
@@ -127,6 +130,7 @@ extension RouterTransport {
                     model: model,
                     queuePosition: handoff.queuePosition,
                     idempotencyKey: idempotencyKey,
+                    estimate: handoff.estimate,
                     path: path,
                     encodedRequestId: handoff.encodedQueueRequestId,
                     transport: self
