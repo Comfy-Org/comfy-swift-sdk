@@ -27,8 +27,8 @@ public struct RouterRunResult: Sendable {
     /// `result.output["images"][0]["url"].stringValue` is `nil` — not a crash — on a response
     /// with no images.
     ///
-    /// ``RouterJSON/null`` when the body was empty, was not JSON, was nested too deeply for
-    /// ``RouterJSON`` or was not UTF-8; ``data`` still carries it.
+    /// ``RouterJSON/null`` when the body was empty, was not JSON, or was nested too deeply for
+    /// ``RouterJSON``; ``data`` still carries it.
     public let output: RouterJSON
 
     /// The `X-Comfy-Request-Id` of the call — the id to quote in a support request, and the

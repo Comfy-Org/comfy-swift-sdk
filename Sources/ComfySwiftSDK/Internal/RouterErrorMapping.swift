@@ -443,9 +443,10 @@ enum RouterErrorMapping {
     /// escaped quote does not end the string. No allocation and one pass, because this runs
     /// before the SDK has agreed to spend anything on the response.
     ///
-    /// The scan reads UTF-8, but `JSONSerialization` also accepts UTF-16 and UTF-32, where half a
-    /// code unit can look like a quote and hide the nesting after it. Both put a NUL byte beside
-    /// every bracket and UTF-8 JSON never contains one, so a NUL counts as too deep.
+    /// The scan reads UTF-8, so pass it the output of ``utf8JSON(from:)`` and parse those same
+    /// bytes. `JSONSerialization` also accepts UTF-16 and UTF-32, where half a code unit can look
+    /// like a quote and hide the nesting after it. Both put a NUL byte beside every bracket and
+    /// UTF-8 JSON never contains one, so a NUL still here counts as too deep.
     static func exceedsDepth(_ body: Data, limit: Int) -> Bool {
         var depth = 0
         var inString = false
@@ -470,13 +471,50 @@ enum RouterErrorMapping {
         return false
     }
 
+    /// `body` as UTF-8, transcoded when it is UTF-16 or UTF-32, so that the bytes
+    /// ``exceedsDepth(_:limit:)`` scans are the bytes that get parsed.
+    ///
+    /// The encoding is read as `JSONSerialization` reads it: from a byte-order mark, else from
+    /// where the NUL bytes fall around the first character, which in JSON is always ASCII. A body
+    /// that fits neither comes back unchanged, and its NUL bytes make the depth scan refuse it.
+    static func utf8JSON(from body: Data) -> Data {
+        guard body.contains(0x00) else { return body }
+        let head = [UInt8](body.prefix(4))
+        let isNul = head.map { $0 == 0x00 }
+        let encoding: String.Encoding
+        var markLength = 0
+        if head == [0xFF, 0xFE, 0x00, 0x00] {
+            (encoding, markLength) = (.utf32LittleEndian, 4)
+        } else if head == [0x00, 0x00, 0xFE, 0xFF] {
+            (encoding, markLength) = (.utf32BigEndian, 4)
+        } else if head.starts(with: [0xFF, 0xFE]) {
+            (encoding, markLength) = (.utf16LittleEndian, 2)
+        } else if head.starts(with: [0xFE, 0xFF]) {
+            (encoding, markLength) = (.utf16BigEndian, 2)
+        } else if isNul == [true, true, true, false] {
+            encoding = .utf32BigEndian
+        } else if isNul == [false, true, true, true] {
+            encoding = .utf32LittleEndian
+        } else if isNul.starts(with: [true, false]) {
+            encoding = .utf16BigEndian
+        } else if isNul.starts(with: [false, true]) {
+            encoding = .utf16LittleEndian
+        } else {
+            return body
+        }
+        guard let text = String(data: Data(body.dropFirst(markLength)), encoding: encoding) else {
+            return body
+        }
+        return Data(text.utf8)
+    }
+
     /// The body parsed as a JSON object, or `nil` when it is empty, oversized, not JSON, or not
     /// an object at the top level. Both Router error bodies are objects.
     static func jsonObject(from body: Data) -> RouterJSON? {
-        guard !body.isEmpty,
-              body.count <= parsedBodyMaxBytes,
-              !exceedsDepth(body, limit: parsedBodyMaxDepth),
-              let parsed = try? JSONSerialization.jsonObject(with: body, options: [.fragmentsAllowed])
+        guard !body.isEmpty, body.count <= parsedBodyMaxBytes else { return nil }
+        let utf8 = utf8JSON(from: body)
+        guard !exceedsDepth(utf8, limit: parsedBodyMaxDepth),
+              let parsed = try? JSONSerialization.jsonObject(with: utf8, options: [.fragmentsAllowed])
         else { return nil }
         let json = RouterJSON(any: parsed)
         guard case .object = json else { return nil }

@@ -198,15 +198,28 @@ struct RouterCatalogTests {
 
     @Test("a run of empty pages with ever-new cursors ends the walk, which could not `break` itself")
     func endless_empty_pages_throw() async throws {
-        let stubs = (1...40).map { Stub(body: Self.page([], next: "c\($0)", limit: 100)) }
+        // The served `limit` of 1 must not stretch the run: only the size asked for counts.
+        let stubs = (1...40).map { Stub(body: Self.page([], next: "c\($0)", limit: 1)) }
         let log = install(stubs)
+        defer { TestURLProtocol.uninstall() }
+
+        let error = await #expect(throws: ComfyError.self) {
+            _ = try await Self.collect(makeModels().list(limit: 100))
+        }
+        #expect(Self.invalidRoute(error) == "catalog")
+        #expect(log.requests.count == 32)
+    }
+
+    @Test("a walk that names no limit counts empty pages at the server's default size of 20")
+    func endless_empty_pages_throw_at_the_default_limit() async throws {
+        let log = install((1...170).map { Stub(body: Self.page([], next: "c\($0)")) })
         defer { TestURLProtocol.uninstall() }
 
         let error = await #expect(throws: ComfyError.self) {
             _ = try await Self.collect(makeModels().list())
         }
         #expect(Self.invalidRoute(error) == "catalog")
-        #expect(log.requests.count == 32)
+        #expect(log.requests.count == 160)
     }
 
     @Test("a small page size does not end a walk that crosses many empty pages", arguments: [
@@ -223,7 +236,7 @@ struct RouterCatalogTests {
         #expect(log.requests.count == 41)
     }
 
-    @Test("a catalog that never ends throws at the page cap, after yielding the pages before it")
+    @Test("a catalog that never ends throws at the page cap, after yielding every page it read")
     func endless_catalog_throws() async throws {
         let log = install((1...5).map { Stub(body: Self.page([Self.entry("a/m\($0)")], next: "c\($0)")) })
         defer { TestURLProtocol.uninstall() }
@@ -236,7 +249,7 @@ struct RouterCatalogTests {
             for try await model in list { ids.append(model.id) }
         }
         #expect(Self.invalidRoute(error) == "catalog")
-        #expect(ids == ["a/m1", "a/m2"])
+        #expect(ids == ["a/m1", "a/m2", "a/m3"])
         #expect(log.requests.count == 3)
     }
 

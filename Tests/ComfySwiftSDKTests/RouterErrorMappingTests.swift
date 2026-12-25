@@ -853,9 +853,39 @@ struct RouterErrorMappingTests {
         for encoding in encodings {
             let body = try #require(text.data(using: encoding))
             #expect(RouterErrorMapping.exceedsDepth(body, limit: 64), "\(encoding)")
+            let utf8 = RouterErrorMapping.utf8JSON(from: body)
+            #expect(utf8 == Data(text.utf8), "\(encoding)")
+            #expect(RouterErrorMapping.exceedsDepth(utf8, limit: 64), "\(encoding)")
             #expect(RouterTransport.output(from: body) == .null, "\(encoding)")
         }
         #expect(RouterTransport.output(from: Data("{\"a\":\"\u{0122}\"}".utf8))["a"].stringValue == "\u{0122}")
+    }
+
+    @Test func a_shallow_utf16_or_utf32_body_is_still_read() throws {
+        let text = "{\"error_type\":\"deadline_exceeded\",\"detail\":\"\u{0122} [[[\"}"
+        let bodies: [(String.Encoding, [UInt8])] = [
+            (.utf8, []),
+            (.utf16LittleEndian, []), (.utf16LittleEndian, [0xFF, 0xFE]),
+            (.utf16BigEndian, []), (.utf16BigEndian, [0xFE, 0xFF]),
+            (.utf32LittleEndian, []), (.utf32LittleEndian, [0xFF, 0xFE, 0x00, 0x00]),
+            (.utf32BigEndian, []), (.utf32BigEndian, [0x00, 0x00, 0xFE, 0xFF]),
+        ]
+        for (encoding, mark) in bodies {
+            let body = Data(mark) + (try #require(text.data(using: encoding)))
+            #expect(RouterTransport.output(from: body)["detail"].stringValue == "\u{0122} [[[")
+
+            // Headerless, so only the body says this `504` collects with the same key.
+            let error = RouterErrorMapping.routerError(
+                status: 504, headers: ["Retry-After": "5"], body: body, idempotencyKey: "key-1"
+            )
+            #expect(error.errorType == .deadlineExceeded, "\(encoding) \(mark)")
+        }
+    }
+
+    @Test func a_raw_nul_in_a_utf8_body_is_refused() {
+        let body = Data("{\"a\":\"\u{0}\"}".utf8)
+        #expect(RouterErrorMapping.utf8JSON(from: body) == body)
+        #expect(RouterTransport.output(from: body) == .null)
     }
 
     @Test func a_giant_string_cannot_hide_inside_a_small_subtree() {

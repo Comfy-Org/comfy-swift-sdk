@@ -143,6 +143,12 @@ public struct RouterModelList: AsyncSequence, Sendable {
                 // Set before the fetch and cleared only when another page is known to exist, so
                 // a walk that threw stays ended.
                 isFinished = true
+                guard pagesRead < list.maximumPages else {
+                    throw RouterTransport.invalidResponse(
+                        route: "catalog",
+                        detail: "too many pages in one walk"
+                    )
+                }
                 let page = try await list.transport.catalogPage(
                     cursor: cursor,
                     limit: list.limit,
@@ -156,16 +162,11 @@ public struct RouterModelList: AsyncSequence, Sendable {
                             detail: "next_cursor was already followed"
                         )
                     }
-                    guard pagesRead < list.maximumPages else {
-                        throw RouterTransport.invalidResponse(
-                            route: "catalog",
-                            detail: "too many pages in one walk"
-                        )
-                    }
                     if page.data.isEmpty {
-                        let maximum = RouterTransport.maximumPageSize
-                        let pageSize = page.limit ?? list.limit ?? maximum
-                        consecutiveSkippedEntries += Swift.min(Swift.max(pageSize, 1), maximum)
+                        let pageSize = list.limit ?? RouterTransport.defaultPageSize
+                        consecutiveSkippedEntries += Swift.min(
+                            Swift.max(pageSize, 1), RouterTransport.maximumPageSize
+                        )
                     } else {
                         consecutiveSkippedEntries = 0
                     }
@@ -200,9 +201,8 @@ public struct RouterSchemaResult: Sendable, Equatable {
     /// The model's input and output schemas, as a standalone OpenAPI document. `nil` exactly
     /// when ``isUnchanged`` is `true`.
     ///
-    /// ``RouterJSON/null`` for a document that ``RouterJSON`` cannot hold because it is nested too
-    /// deeply or is not UTF-8. Cache ``data`` rather than this, so an ``etag`` is never stored
-    /// with a document that was not kept.
+    /// ``RouterJSON/null`` for a document nested too deeply for ``RouterJSON``. Cache ``data``
+    /// rather than this, so an ``etag`` is never stored with a document that was not kept.
     public let document: RouterJSON?
 
     /// The document byte-for-byte as the server sent it, for a decoder or a cache of your own.
