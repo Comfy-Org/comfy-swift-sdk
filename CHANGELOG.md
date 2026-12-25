@@ -47,4 +47,10 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
 - `RouterRequestStatus` has a log-safe `description` that reports whether `upstreamDetail` is
   present without printing it.
 
+### Fixed
+
+- A call that is waiting for an OAuth token refresh now stops when it is cancelled or its `timeout:`
+  passes, instead of waiting for the refresh to finish. The refresh itself still completes, so the
+  new token is stored and other waiting calls get it.
+
 [Unreleased]: https://github.com/Comfy-Org/comfy-swift-sdk/compare/0.6.0...HEAD
