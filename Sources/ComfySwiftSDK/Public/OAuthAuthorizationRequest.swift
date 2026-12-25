@@ -30,16 +30,18 @@ public struct OAuthAuthorizationRequest: Sendable {
     ///
     /// - Parameter url: The callback URL delivered to the app's OAuth redirect scheme.
     /// - Returns: The non-empty authorization `code` from the callback.
-    /// - Throws: ``ComfyError/authCancelled`` if the callback carries no non-empty `code`, i.e. the
-    ///   authorization did not complete; ``ComfyError/authCodeRejected(code:detail:)`` if instead of
-    ///   a code it carries this request's ``state`` and an `error` other than `access_denied`, i.e.
-    ///   the server refused the request; ``ComfyError/authStateMismatch`` if the callback has a
-    ///   code but its `state` is absent or does not match this request's ``state`` — a present code
-    ///   we cannot state-verify is a CSRF/misconfiguration signal, not a user cancellation.
+    /// - Throws: ``ComfyError/authCodeRejected(code:detail:)`` if instead of a code the callback
+    ///   carries this request's ``state`` and a non-empty `error` other than `access_denied`, i.e.
+    ///   the server refused the request; ``ComfyError/authCancelled`` for any other callback with no
+    ///   non-empty `code`, i.e. the authorization did not complete;
+    ///   ``ComfyError/authStateMismatch`` if the callback has a code but its `state` is
+    ///   absent or does not match this request's ``state`` — a present code we cannot state-verify
+    ///   is a CSRF/misconfiguration signal, not a user cancellation.
     public func extractCode(fromCallback url: URL) throws -> String {
         // A bare `code=` query item yields "" (not nil) from URLQueryItem.value — reject it here
         // rather than letting the token endpoint 400 on it.
-        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems
+        let components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+        let items = components?.queryItems
         func value(_ name: String) -> String? { items?.first { $0.name == name }?.value }
 
         guard let code = value("code"), !code.isEmpty else {
@@ -48,9 +50,15 @@ public struct OAuthAuthorizationRequest: Sendable {
             guard value("state") == state, let error = value("error") else {
                 throw ComfyError.authCancelled
             }
+            // The callback query is form-encoded, so a raw `+` is a space, which `queryItems` does
+            // not decode. An escaped `%2B` is still a literal plus.
+            let description = components?.percentEncodedQueryItems?
+                .first { $0.name == "error_description" }?.value?
+                .replacingOccurrences(of: "+", with: " ")
+                .removingPercentEncoding
             throw OAuthTokenEndpoint.authorizationRejection(
                 error: error,
-                description: value("error_description"),
+                description: description,
                 redacting: [state, codeVerifier]
             )
         }

@@ -250,6 +250,22 @@ struct OAuthClientConfigTests {
         #expect(detail == "not granted")
     }
 
+    @Test("a callback error description is form-decoded: + is a space, %2B is a plus", arguments: [
+        ("not+granted", "not granted"),
+        ("not%20granted", "not granted"),
+        ("a%2Bb+c", "a+b c"),
+    ])
+    func extractCodeRefusalDecodesDescription(encoded: String, expected: String) throws {
+        let error = rejection(
+            ofCallback: "error=invalid_target&error_description=\(encoded)&state=test-state-123"
+        )
+        guard case let .authCodeRejected(_, detail) = try #require(error) else {
+            Issue.record("Expected .authCodeRejected, got \(String(describing: error))")
+            return
+        }
+        #expect(detail == expected)
+    }
+
     @Test("a callback error stays .authCancelled when the user declined or state is unverified", arguments: [
         "error=access_denied&state=test-state-123",
         "error=&state=test-state-123",

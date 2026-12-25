@@ -174,13 +174,19 @@ internal actor Transport {
     /// start a refresh that cannot change the token's resource and end in `.authExpired`, telling
     /// the app to sign out a user whose session is valid.
     ///
+    /// The response's own host decides, because an `api/view` download can be redirected to storage
+    /// on another host. A refusal from there says nothing about the token's resource, so it is left
+    /// to `checkStatus`.
+    ///
     /// Only the refreshable mode carries a meaningful `oauthConfig`; the others ignore it. The
     /// Router surface does its own status handling and never reaches this.
     private func checkCloudAccess(_ response: URLResponse) throws {
         guard case .oauthRefreshable = credential,
               oauthConfig.resource != OAuthClientConfig.comfyIOS.resource,
               let http = response as? HTTPURLResponse,
-              http.statusCode == 401 || http.statusCode == 403 else {
+              http.statusCode == 401 || http.statusCode == 403,
+              let host = http.url?.host, let cloudHost = baseURL.host,
+              host.caseInsensitiveCompare(cloudHost) == .orderedSame else {
             return
         }
         throw ComfyError.serverRejected(reason: .other("oauth_resource_not_cloud"))

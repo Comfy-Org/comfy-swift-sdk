@@ -18,22 +18,24 @@ public enum ComfyError: Error, Sendable {
     case authStateMismatch
 
     /// The OAuth authorization did not complete: the user cancelled or denied consent, or the
-    /// callback carried neither a usable authorization code nor a server error (which is
-    /// ``ComfyError/authCodeRejected(code:detail:)``). Thrown by
+    /// callback carried neither a usable authorization code nor a server error the SDK reports as
+    /// ``ComfyError/authCodeRejected(code:detail:)``. A callback `error` that is empty, or that
+    /// arrives without the request's `state`, is not reported and lands here. Thrown by
     /// ``OAuthAuthorizationRequest/extractCode(fromCallback:)`` when the callback has no
     /// non-empty `code`.
     case authCancelled
 
     /// The server refused the sign-in: either the token endpoint refused the authorization-code
     /// exchange (HTTP 400 on the `authorization_code` grant), or the authorize callback carried
-    /// an `error` instead of a code. This is always a failed *sign-in*, so it is never
-    /// ``ComfyError/authExpired`` — there is no session to expire — and never
+    /// the request's `state` and an `error` instead of a code. This is always a failed *sign-in*,
+    /// so it is never ``ComfyError/authExpired`` — there is no session to expire — and never
     /// ``ComfyError/network``, which would invite retrying a request that cannot
     /// succeed as sent.
     ///
-    /// **Every** 400 on this grant arrives here, as does every callback `error` except
-    /// `access_denied` (the user declined, so ``ComfyError/authCancelled``), so `code` is what
-    /// says which kind of refusal it was. Branch on it before choosing a recovery:
+    /// **Every** 400 on this grant arrives here, as does every non-empty callback `error` with a
+    /// matching `state`, except `access_denied` (the user declined, so
+    /// ``ComfyError/authCancelled``), so `code` is what says which kind of refusal it was.
+    /// Branch on it before choosing a recovery:
     ///
     /// - `"invalid_grant"` — the authorization *code* was refused: expired, already
     ///   redeemed, unknown, or not matching the `redirect_uri` or PKCE verifier it was

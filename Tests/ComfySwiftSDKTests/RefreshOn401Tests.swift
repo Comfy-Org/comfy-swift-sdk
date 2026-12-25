@@ -339,6 +339,45 @@ struct RefreshOn401Tests {
         #expect(cloudCounter.count == calls.count)
     }
 
+    @Test("a refusal from a host other than Cloud keeps the ordinary refresh path", arguments: [401, 403])
+    func other_host_refusal_is_not_a_resource_mismatch(status: Int) async throws {
+        let refreshCounter = CallCounter()
+        let viewCounter = CallCounter()
+        TestURLProtocol.install { request in
+            if request.url?.path == "/oauth/token" {
+                refreshCounter.increment()
+                return Self.ok(request, body: Self.refreshResponseJSON)
+            }
+            viewCounter.increment()
+            // What the client sees after a redirect: the response names the final host.
+            let response = HTTPURLResponse(
+                url: URL(string: "https://storage.example/a.png")!,
+                statusCode: status,
+                httpVersion: "HTTP/1.1",
+                headerFields: nil
+            )!
+            return (response, Data())
+        }
+        defer { TestURLProtocol.uninstall() }
+
+        let transport = Transport(
+            session: TestURLProtocol.makeStubSession(),
+            baseURL: Self.baseURL,
+            credential: makeRefreshableCredential(tokenBox: TokenBox(Self.staleToken), expiryOffset: 300),
+            oauthConfig: .comfyIOSRouter
+        )
+        do {
+            _ = try await transport.downloadView(filename: "a.png", subfolder: "", type: "output")
+            Issue.record("Expected .authExpired, got success")
+        } catch ComfyError.authExpired {
+        } catch {
+            Issue.record("Expected .authExpired, got \(error)")
+        }
+
+        #expect(refreshCounter.count == 1)
+        #expect(viewCounter.count == 2)
+    }
+
     @Test("400 invalid_target on the refresh POST surfaces .authExpired")
     func refresh_400_invalid_target_surfaces_authExpired() async throws {
         let refreshCounter = CallCounter()

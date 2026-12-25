@@ -29,10 +29,12 @@ extension ComfyAuth {
     ///     token exchange and by the returned client. See ``ComfyClientIdentity``.
     /// - Returns: A refreshable ``ComfyCloudClient`` authenticated with the freshly minted tokens.
     /// - Throws: ``ComfyError/authCancelled`` if the user dismisses the web session or the callback
-    ///   carries no code; ``ComfyError/authStateMismatch`` if the callback's `state` is absent or does
-    ///   not match; ``ComfyError/authInvalid`` if the token endpoint returns an empty access or
+    ///   carries no code and no server error reported as below; ``ComfyError/authStateMismatch`` if
+    ///   the callback carries a code but its `state` is absent or does not match;
+    ///   ``ComfyError/authInvalid`` if the token endpoint returns an empty access or
     ///   refresh token; ``ComfyError/authCodeRejected(code:detail:)`` if the callback
-    ///   carries a server `error` other than `access_denied`, or the token endpoint
+    ///   carries the request's `state` and a non-empty server `error` other than
+    ///   `access_denied`, or the token endpoint
     ///   refuses the code-for-tokens exchange (HTTP 400), whose `code` distinguishes the
     ///   `"invalid_grant"` case a fresh sign-in clears — expired, already redeemed, or
     ///   mismatched against the PKCE verifier — from the codes that
