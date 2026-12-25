@@ -373,6 +373,7 @@ struct RouterRealtimeConnectTests {
         #expect(cancels ? isCancelled(error) : isTimeout(error))
         #expect(stored.count == 0)
         #expect(factory.requests.count == (nearExpiry ? 0 : 1))
+        #expect(await shared.refreshWaiters.isEmpty)
 
         // The refresh outlives the caller that started it, and the next caller joins it.
         let refusals = Flag()

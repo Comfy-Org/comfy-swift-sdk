@@ -170,6 +170,21 @@ struct RouterRealtimeLoopbackTests {
         #expect(server.received.first == 0x88)
     }
 
+    /// Codes `URLSessionWebSocketTask.CloseCode` has no name for still go out as asked.
+    @Test(arguments: [1012, 3001])
+    func an_unnamed_close_code_is_sent_unchanged(code: Int) async throws {
+        let server = try LoopbackServer(.accept([]))
+        defer { server.stop() }
+        let channel = channel(try await server.start())
+        _ = try await channel.open()
+        channel.close(code: RouterRealtimeCloseCode(rawValue: code), reason: "")
+        for _ in 0..<500 where server.received.count < 8 { try await Task.sleep(nanoseconds: 10_000_000) }
+        // A client frame is masked: opcode, length, four mask bytes, then the code.
+        let sent = Array(server.received)
+        try #require(sent.count >= 8 && sent[0] == 0x88)
+        #expect(Int(sent[6] ^ sent[2]) << 8 | Int(sent[7] ^ sent[3]) == code)
+    }
+
     @Test(arguments: [
         ("429 Too Many Requests\r\nX-Comfy-Error-Type: concurrency_limit_exceeded\r\nRetry-After: 3", 429),
         ("302 Found\r\nLocation: /elsewhere", 302),

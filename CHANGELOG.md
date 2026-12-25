@@ -52,5 +52,8 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
 - A call that is waiting for an OAuth token refresh now stops when it is cancelled or its `timeout:`
   passes, instead of waiting for the refresh to finish. The refresh itself still completes, so the
   new token is stored and other waiting calls get it.
+- A client from `ComfyAuth.restoreClient` no longer saves refreshed tokens over a store that was
+  cleared or signed in again while the refresh was running. If you supply your own `tokenStore`
+  closure, it needs the same check.
 
 [Unreleased]: https://github.com/Comfy-Org/comfy-swift-sdk/compare/0.6.0...HEAD

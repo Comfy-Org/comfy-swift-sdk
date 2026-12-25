@@ -280,6 +280,51 @@ struct ComfyAuthTests {
         }
     }
 
+    // MARK: - tokenStore closure: a refresh that outlives its session does not write
+
+    @Test("a refresh that finishes after sign-out does not restore the session")
+    func refreshFinishingAfterSignOutSavesNothing() async throws {
+        let store = InMemoryTokenStore(tokens())
+        let closures = try #require(refreshableClosures(store: store, initialExpiry: nil))
+        _ = try await closures.refreshProvider()
+        try await ComfyAuth.signOut(store: store)
+
+        let caught = await comfyError {
+            try await closures.tokenStore(OAuthTokenResponse(accessToken: "a", refreshToken: "r", expiresIn: 60))
+        }
+        guard case .authExpired? = caught else {
+            Issue.record("expected .authExpired, got \(String(describing: caught))")
+            return
+        }
+        #expect(await store.saveCount == 0)
+        #expect(try await store.load() == nil)
+    }
+
+    @Test("a refresh that finishes after another sign-in leaves the new tokens alone")
+    func refreshFinishingAfterNewSignInSavesNothing() async throws {
+        let store = InMemoryTokenStore(tokens())
+        let closures = try #require(refreshableClosures(store: store, initialExpiry: nil))
+        _ = try await closures.refreshProvider()
+        let newer = tokens(access: "other-a", refresh: "other-r", expiresAt: Date(timeIntervalSince1970: 77_000))
+        try await store.save(newer)
+
+        try await closures.tokenStore(OAuthTokenResponse(accessToken: "a", refreshToken: "r", expiresIn: 60))
+
+        #expect(try await store.load()?.accessToken == "other-a")
+        #expect(try closures.expiryProvider() == newer.expiresAt)
+    }
+
+    @Test("successive refreshes each save over the pair they started from")
+    func successiveRefreshesSave() async throws {
+        let store = InMemoryTokenStore(tokens())
+        let closures = try #require(refreshableClosures(store: store, initialExpiry: nil))
+        for next in ["r1", "r2"] {
+            _ = try await closures.refreshProvider()
+            try await closures.tokenStore(OAuthTokenResponse(accessToken: "a", refreshToken: next, expiresIn: 60))
+            #expect(try await store.load()?.refreshToken == next)
+        }
+    }
+
     // MARK: - expiryProvider: seeded, and updated after a refresh-save
 
     @Test("expiryProvider returns the seeded initial expiry")
