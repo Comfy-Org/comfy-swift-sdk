@@ -221,9 +221,10 @@ let client = ComfyCloudClient(apiKey: "your-api-key", clientIdentity: identity)
 ```
 
 `ComfyAuth.signIn`, `ComfyAuth.restoreClient` and `ComfyCloudClient.exchangeAuthorizationCode` take
-the same `clientIdentity:` argument. Characters that are not valid in an HTTP header token
-(whitespace, control characters, `/`, non-ASCII) are removed, and an identity whose product or
-version ends up empty is left out.
+the same `clientIdentity:` argument. Each run of characters that are not valid in an HTTP header token
+(whitespace, control characters, `/`, parentheses, non-ASCII) becomes a single `-`, or is dropped at
+either end, so `1.4.0 (77)` is sent as `1.4.0-77`. Each value is cut to 64 characters, and an identity
+whose product or version ends up empty is left out.
 
 ## Projects
 
@@ -441,7 +442,8 @@ that has to be bumped by hand:
 3. Tag that commit `<version>` (no `v` prefix), push the tag, and publish the GitHub release.
 
 The **Release version** workflow repeats the check on every version tag. If it fails, the tag ships a
-wrong version: fix the constant and release a new patch version rather than moving the tag.
+wrong version: fix the constant and the README install version, and release a new patch version rather
+than moving the tag.
 
 ## License
 

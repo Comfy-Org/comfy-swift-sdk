@@ -2,7 +2,7 @@ name: Release version
 
 # The SDK reports ComfySDKInfo.version in the X-Comfy-Client header, and a Swift
 # package cannot read its own tag at runtime. Fail a version tag that was pushed
-# without bumping the constant.
+# without bumping the constant and the README install version.
 
 on:
   push:
@@ -19,6 +19,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          # Nothing here runs git after the checkout, so the token has no reason
+          # to stay behind in .git/config where a later step could read it.
+          persist-credentials: false
 
       - name: Compare ComfySDKInfo.version with the tag
         env:

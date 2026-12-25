@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Fails when ComfySDKInfo.version differs from the release tag given as $1.
+# Fails when ComfySDKInfo.version or the README install version differs from the release tag given as $1.
 set -euo pipefail
 
 if [ "$#" -ne 1 ] || [ -z "$1" ]; then
@@ -8,7 +8,8 @@ if [ "$#" -ne 1 ] || [ -z "$1" ]; then
 fi
 
 tag="$1"
-file="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/Sources/ComfySwiftSDK/Internal/ComfySDKInfo.swift"
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+file="$root/Sources/ComfySwiftSDK/Internal/ComfySDKInfo.swift"
 version="$(sed -n 's/^ *static let version = "\([^"]*\)".*/\1/p' "$file")"
 
 if [ -z "$version" ]; then
@@ -22,4 +23,9 @@ if [ "$version" != "${tag#v}" ]; then
   exit 1
 fi
 
-echo "ComfySDKInfo.version matches tag $tag"
+if ! grep -qF "comfy-swift-sdk.git\", from: \"$version\"" "$root/README.md"; then
+  echo "error: the README install snippet does not say from: \"$version\"" >&2
+  exit 1
+fi
+
+echo "ComfySDKInfo.version and the README install version match tag $tag"

@@ -41,10 +41,11 @@ struct ComfySDKInfoTests {
     }
 
     @Test("hostile identities cannot split the header or forge a token", arguments: [
-        ("comfy-ios\r\nX-Evil: 1", "1.4.0", "comfy-iosX-Evil1/1.4.0 "),
-        ("evil/9 comfyswiftsdk/9", "1.0", "evil9comfyswiftsdk9/1.0 "),
-        (" my\tapp\u{0}\u{7F} ", " 1.4.0 (77)\n", "myapp/1.4.077 "),
-        ("caf\u{E9}-e\u{301}\u{1F600}\u{A0}\u{2028}app", "1.0", "caf-eapp/1.0 "),
+        ("comfy-ios\r\nX-Evil: 1", "1.4.0", "comfy-ios-X-Evil-1/1.4.0 "),
+        ("evil/9 comfyswiftsdk/9", "1.0", "evil-9-comfyswiftsdk-9/1.0 "),
+        (" my\tapp\u{0}\u{7F} ", " 1.4.0 (77)\n", "my-app/1.4.0-77 "),
+        ("comfy-ios", "1.4.0/77", "comfy-ios/1.4.0-77 "),
+        ("caf\u{E9}-e\u{301}\u{1F600}\u{A0}\u{2028}app", "1.0", "caf--e-app/1.0 "),
         ("\r\n \t", "1.4.0", ""),
         ("\u{30A2}\u{30D7}\u{30EA}", "1.4.0", ""),
         ("comfy-ios", "", ""),
@@ -53,6 +54,17 @@ struct ComfySDKInfoTests {
     func sanitization(product: String, version: String, expectedPrefix: String) {
         let identity = ComfyClientIdentity(product: product, version: version)
         #expect(ComfySDKInfo.clientHeaderValue(identity: identity) == expectedPrefix + Self.sdkOnly)
+    }
+
+    @Test("each identity component is capped, up to and including the limit")
+    func lengthCap() {
+        let limit = ComfySDKInfo.maxTokenLength
+        let atLimit = String(repeating: "a", count: limit)
+        for length in [limit, limit + 1, 100_000] {
+            let long = String(repeating: "a", count: length)
+            let identity = ComfyClientIdentity(product: long, version: long)
+            #expect(ComfySDKInfo.clientHeaderValue(identity: identity) == "\(atLimit)/\(atLimit) \(Self.sdkOnly)")
+        }
     }
 
     @Test("both public initializers configure the client's session")

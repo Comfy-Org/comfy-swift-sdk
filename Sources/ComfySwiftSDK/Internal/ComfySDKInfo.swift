@@ -27,10 +27,18 @@ enum ComfySDKInfo {
         return configuration
     }
 
+    /// Bounds each identity component so an oversized value cannot trip a server's header-size limit.
+    static let maxTokenLength = 64
+
     /// Keeps only RFC 9110 `tchar`s. An allowlist, so CR/LF cannot split the header and neither a
-    /// space nor a `/` can forge an extra `product/version` token.
+    /// space nor a `/` can forge an extra `product/version` token. Each interior run of other
+    /// characters becomes one `-`, so `1.4.0 (77)` reads `1.4.0-77` rather than `1.4.077`.
     private static func headerToken(_ raw: String) -> String {
-        String(String.UnicodeScalarView(raw.unicodeScalars.filter(tokenScalars.contains)))
+        let token = raw.unicodeScalars
+            .split { !tokenScalars.contains($0) }
+            .map { String($0) }
+            .joined(separator: "-")
+        return String(token.prefix(maxTokenLength))
     }
 
     private static let tokenScalars = Set(

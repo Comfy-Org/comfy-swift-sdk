@@ -7,8 +7,10 @@ import Foundation
 /// `my-app/1.4.0 comfyswiftsdk/<sdk version>`; without an identity it carries the SDK token alone.
 ///
 /// Both values are reduced to the characters an HTTP header token allows (ASCII letters, digits,
-/// and ``!#$%&'*+-.^_`|~``); anything else, including whitespace, control characters and `/`, is
-/// removed. If either value has nothing left, the identity is omitted from the header.
+/// and ``!#$%&'*+-.^_`|~``). Each run of anything else, including whitespace, control characters and
+/// `/`, becomes a single `-`, or is dropped at either end: `1.4.0 (77)` is sent as `1.4.0-77`. Each
+/// value is then cut to 64 characters. If either has nothing left, the identity is omitted from the
+/// header.
 ///
 /// The header goes out on every request: name the app, never the user.
 public struct ComfyClientIdentity: Sendable, Hashable {
