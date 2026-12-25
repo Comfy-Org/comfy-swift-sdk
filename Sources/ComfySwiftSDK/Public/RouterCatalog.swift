@@ -163,9 +163,11 @@ public struct RouterModelList: AsyncSequence, Sendable {
                         )
                     }
                     if page.data.isEmpty {
-                        let pageSize = list.limit ?? RouterTransport.defaultPageSize
+                        // The contract reads a `limit` below 1 as "use the default".
+                        let pageSize = list.limit.flatMap { $0 >= 1 ? $0 : nil }
+                            ?? RouterTransport.defaultPageSize
                         consecutiveSkippedEntries += Swift.min(
-                            Swift.max(pageSize, 1), RouterTransport.maximumPageSize
+                            pageSize, RouterTransport.maximumPageSize
                         )
                     } else {
                         consecutiveSkippedEntries = 0

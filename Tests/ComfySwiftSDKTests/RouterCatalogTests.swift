@@ -210,13 +210,15 @@ struct RouterCatalogTests {
         #expect(log.requests.count == 32)
     }
 
-    @Test("a walk that names no limit counts empty pages at the server's default size of 20")
-    func endless_empty_pages_throw_at_the_default_limit() async throws {
+    @Test("a walk with no limit, or one below 1, counts empty pages at the server's default of 20", arguments: [
+        nil, 0, -5,
+    ] as [Int?])
+    func endless_empty_pages_throw_at_the_default_limit(limit: Int?) async throws {
         let log = install((1...170).map { Stub(body: Self.page([], next: "c\($0)")) })
         defer { TestURLProtocol.uninstall() }
 
         let error = await #expect(throws: ComfyError.self) {
-            _ = try await Self.collect(makeModels().list())
+            _ = try await Self.collect(makeModels().list(limit: limit))
         }
         #expect(Self.invalidRoute(error) == "catalog")
         #expect(log.requests.count == 160)
