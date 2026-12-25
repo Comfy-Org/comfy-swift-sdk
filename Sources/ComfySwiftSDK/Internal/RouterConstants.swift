@@ -19,6 +19,10 @@ enum RouterConstants {
     /// The model catalog route (`listRouterModels`). `GET`.
     static let catalogPathTemplate = "/v2/models"
 
+    /// The single-model catalog entry route (`getRouterModel`). `GET` — the run route's path under
+    /// another method.
+    static let modelPathTemplate = "/v2/models/{provider}/{model}"
+
     /// The per-model schema document route (`getRouterModelInputSchema`). `GET`.
     static let schemaPathTemplate = "/v2/models/{provider}/{model}/openapi.json"
 

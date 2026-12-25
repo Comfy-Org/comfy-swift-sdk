@@ -1087,6 +1087,7 @@ struct RouterErrorMappingTests {
     @Test func route_constants_match_the_vendored_spec() {
         #expect(RouterConstants.runPathTemplate == "/v2/models/{provider}/{model}")
         #expect(RouterConstants.catalogPathTemplate == "/v2/models")
+        #expect(RouterConstants.modelPathTemplate == "/v2/models/{provider}/{model}")
         #expect(RouterConstants.schemaPathTemplate == "/v2/models/{provider}/{model}/openapi.json")
         #expect(RouterConstants.defaultBaseURL.absoluteString == "https://api.comfy.org")
     }

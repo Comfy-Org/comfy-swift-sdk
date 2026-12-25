@@ -12,6 +12,12 @@ internal actor Transport {
 
     static let projectHeader = "X-Comfy-Project-ID"
 
+    /// Whether requests carry the credential in `X-API-Key` rather than `Authorization`.
+    internal nonisolated var usesAPIKey: Bool {
+        if case .apiKey = credential { return true }
+        return false
+    }
+
     private var pendingRefreshTask: Task<OAuthTokenResponse, Error>?
 
     private let proactiveRefreshMargin: TimeInterval = 60.0

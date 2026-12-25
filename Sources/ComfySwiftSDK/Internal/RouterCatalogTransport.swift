@@ -1,9 +1,10 @@
 import Foundation
 
-/// The transport behind Comfy Router's two discovery reads: `list` and `schema`.
+/// The transport behind Comfy Router's discovery reads: `list`, `schema`, and the single-model
+/// entry a realtime session is planned from.
 ///
 /// An extension on ``RouterTransport`` for the reason the queued routes are one: same host,
-/// credential, 401 refresh, redirect refusal and error mapping. Both are plain `GET`s that
+/// credential, 401 refresh, redirect refusal and error mapping. All are plain `GET`s that
 /// carry no `Idempotency-Key`, dispatch nothing and bill nothing.
 extension RouterTransport {
 
@@ -101,6 +102,22 @@ extension RouterTransport {
             isRealtime: entry["realtime"].objectValue != nil,
             fields: entry
         )
+    }
+
+    /// `GET /v2/models/{provider}/{model}` — one model's whole catalog entry.
+    internal func modelEntry(path: ModelPath, timeout: TimeInterval) async throws -> RouterJSON {
+        try Self.validateTimeout(timeout)
+        let url = try Self.routeURL(
+            baseURL: baseURL,
+            template: RouterConstants.modelPathTemplate,
+            path: path
+        )
+        let response = try await discoveryRead(url: url, timeout: timeout) { $0 == 200 }
+        let entry = Self.output(from: response.data)
+        guard entry.objectValue != nil else {
+            throw Self.invalidResponse(route: "model", detail: "not a readable JSON object")
+        }
+        return entry
     }
 
     // MARK: - Schema
