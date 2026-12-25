@@ -18,19 +18,24 @@ public enum ComfyError: Error, Sendable {
     case authStateMismatch
 
     /// The OAuth authorization did not complete: the user cancelled or denied consent, or the
-    /// callback carried no usable authorization code. Thrown by
+    /// callback carried neither a usable authorization code nor a server error the SDK reports as
+    /// ``ComfyError/authCodeRejected(code:detail:)``. A callback `error` that is empty, or that
+    /// arrives without the request's `state`, is not reported and lands here. Thrown by
     /// ``OAuthAuthorizationRequest/extractCode(fromCallback:)`` when the callback has no
     /// non-empty `code`.
     case authCancelled
 
-    /// The token endpoint refused the authorization-code exchange (HTTP 400 on the
-    /// `authorization_code` grant). This is always a failed *sign-in*, so it is never
-    /// ``ComfyError/authExpired`` — there is no session to expire — and never
+    /// The server refused the sign-in: either the token endpoint refused the authorization-code
+    /// exchange (HTTP 400 on the `authorization_code` grant), or the authorize callback carried
+    /// the request's `state` and an `error` instead of a code. This is always a failed *sign-in*,
+    /// so it is never ``ComfyError/authExpired`` — there is no session to expire — and never
     /// ``ComfyError/network``, which would invite retrying a request that cannot
     /// succeed as sent.
     ///
-    /// **Every** 400 on this grant arrives here, so `code` is what says which kind of
-    /// refusal it was. Branch on it before choosing a recovery:
+    /// **Every** 400 on this grant arrives here, as does every non-empty callback `error` with a
+    /// matching `state`, except `access_denied` (the user declined, so
+    /// ``ComfyError/authCancelled``), so `code` is what says which kind of refusal it was.
+    /// Branch on it before choosing a recovery:
     ///
     /// - `"invalid_grant"` — the authorization *code* was refused: expired, already
     ///   redeemed, unknown, or not matching the `redirect_uri` or PKCE verifier it was
@@ -42,11 +47,16 @@ public enum ComfyError: Error, Sendable {
     ///   the sign-in sheet on them loops forever; treat them as a request or
     ///   client-configuration bug — a malformed `code` or `codeVerifier` argument, or a
     ///   wrong `client_id` / `redirect_uri` in a custom ``OAuthClientConfig``.
+    /// - `"invalid_target"`, `"invalid_scope"` — this client may not request the config's
+    ///   ``OAuthClientConfig/resource`` or ``OAuthClientConfig/scopes``. Also a
+    ///   client-configuration problem that signing in again cannot fix.
+    /// - `"server_error"`, `"temporarily_unavailable"` — the authorize endpoint failed.
+    ///   Signing in again later may work.
     /// - `nil` — the body was not parseable as RFC 6749 §5.2, or carried no usable
     ///   code. The refusal is real but unattributable; a proxy or WAF answering in
     ///   front of the endpoint looks like this.
     ///
-    /// `code` is the RFC 6749 §5.2 `error` value, sanitized then trimmed and
+    /// `code` is the OAuth `error` value, sanitized then trimmed and
     /// lowercased, so it can be compared with `==`. `detail` is the optional
     /// `error_description`, or `nil` when it was absent or empty. Both are stripped of
     /// control characters and length-clamped, and scrubbed of the request's own

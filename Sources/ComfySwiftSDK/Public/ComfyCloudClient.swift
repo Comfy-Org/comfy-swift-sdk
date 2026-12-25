@@ -21,7 +21,8 @@ public final class ComfyCloudClient: Sendable {
 
     private static let baseURL: URL = URL(string: "https://cloud.comfy.org")!
 
-    private let transport: Transport
+    /// Internal so tests can assert the OAuth config a factory threaded into the refresh path.
+    let transport: Transport
     private let webSocketSession: WebSocketSession
     private let reattachCoordinator: ReattachCoordinator
 
@@ -50,8 +51,9 @@ public final class ComfyCloudClient: Sendable {
     ///     provider. See ``ComfyCredential``.
     ///   - config: The OAuth client config the tokens were minted under. In
     ///     ``ComfyCredential/oauthRefreshable(tokenProvider:refreshProvider:tokenStore:expiryProvider:)``
-    ///     mode the SDK-owned refresh grant sends this config's ``OAuthClientConfig/clientId``, which
-    ///     per RFC 6749 §6 must match the client the token was issued to. Pass the same config used
+    ///     mode the SDK-owned refresh grant sends this config's ``OAuthClientConfig/clientId`` and
+    ///     ``OAuthClientConfig/resource``, which must match the client and resource the token was
+    ///     issued for. Pass the same config used
     ///     with ``buildAuthorizationRequest(config:)`` / ``exchangeAuthorizationCode(_:codeVerifier:config:clientIdentity:)``
     ///     (available as ``OAuthAuthorizationRequest/config``). Defaults to ``OAuthClientConfig/comfyIOS``;
     ///     ignored for non-refreshable credentials.
@@ -170,7 +172,9 @@ public final class ComfyCloudClient: Sendable {
     ///   `.offline` / `.timeout` / `.network` on transport failure, or `.serverRejected`
     ///   if Comfy Cloud refuses the workflow. A refused project is `.serverRejected` with
     ///   `.other("project_not_found")`, `"project_access_denied"`, `"projects_not_available"`,
-    ///   `"project_frozen"` or `"project_id_invalid"`.
+    ///   `"project_frozen"` or `"project_id_invalid"`. A `401`/`403` on a refreshable OAuth client
+    ///   whose config names another resource is `.other("oauth_resource_not_cloud")`; see
+    ///   ``OAuthClientConfig/comfyIOSRouter``.
     public func submit(_ request: WorkflowRequest) async throws -> JobHandle {
         try await transport.submitJob(request)
     }
@@ -239,7 +243,10 @@ public final class ComfyCloudClient: Sendable {
     /// provider is invoked first. Useful for confirming a freshly entered API key before storing it.
     ///
     /// - Throws: ``ComfyError`` — `.authInvalid` on a `401`/`403` (or a failing OAuth token
-    ///   provider), or `.network` / `.offline` / `.timeout` / `.unknown` on other failures.
+    ///   provider), or `.network` / `.offline` / `.timeout` / `.unknown` on other failures. This
+    ///   checks Comfy Cloud access, so a refreshable OAuth client whose config names another
+    ///   resource gets `.serverRejected` with `.other("oauth_resource_not_cloud")` on a `401`/`403`.
+    ///   That does not mean the session is invalid; do not sign the user out on it.
     public func validate() async throws {
         try await transport.validateAuth()
     }
@@ -270,8 +277,8 @@ public final class ComfyCloudClient: Sendable {
     /// `ASWebAuthenticationSession`, then redeem the returned code with
     /// ``exchangeAuthorizationCode(_:codeVerifier:config:clientIdentity:)``.
     ///
-    /// - Parameter config: The OAuth client parameters (client id, redirect URI, scopes) to
-    ///   build the request for. Defaults to ``OAuthClientConfig/comfyIOS``.
+    /// - Parameter config: The OAuth client parameters (client id, redirect URI, scopes,
+    ///   resource) to build the request for. Defaults to ``OAuthClientConfig/comfyIOS``.
     /// - Returns: An ``OAuthAuthorizationRequest`` carrying the authorize URL, `state`, and the
     ///   `codeVerifier` to retain for the token exchange. The verifier and state are secrets — do
     ///   not log them.
@@ -302,9 +309,14 @@ public final class ComfyCloudClient: Sendable {
             URLQueryItem(name: "code_challenge", value: codeChallenge),
             URLQueryItem(name: "code_challenge_method", value: OAuthConfiguration.pkceCodeChallengeMethod),
             URLQueryItem(name: "scope", value: config.scopes.joined(separator: " ")),
-            URLQueryItem(name: "resource", value: OAuthConfiguration.resourceParameter),
+            URLQueryItem(name: "resource", value: config.resource),
             URLQueryItem(name: "redirect_uri", value: config.redirectURI),
         ]
+        // The query is form-encoded (RFC 6749 §4.1.1), where a literal `+` means a space, but
+        // `queryItems` leaves `+` as is. Escape it so the server reads the same values here as on
+        // the token exchange.
+        components.percentEncodedQuery = components.percentEncodedQuery?
+            .replacingOccurrences(of: "+", with: "%2B")
         guard let url = components.url else {
             fatalError("OAuthConfiguration produced an invalid authorize URL")
         }
@@ -328,8 +340,8 @@ public final class ComfyCloudClient: Sendable {
     ///   - code: The authorization code from the callback URL.
     ///   - codeVerifier: The PKCE verifier from the originating
     ///     ``buildAuthorizationRequest(config:)``.
-    ///   - config: The OAuth client parameters (client id, redirect URI) to redeem against. Must
-    ///     match the config the authorization request was built with — pass the request's
+    ///   - config: The OAuth client parameters (client id, redirect URI, resource) to redeem
+    ///     against. Must match the config the authorization request was built with — pass the request's
     ///     ``OAuthAuthorizationRequest/config`` to keep them in lockstep. Defaults to
     ///     ``OAuthClientConfig/comfyIOS``.
     ///   - clientIdentity: The app embedding the SDK, sent in the `X-Comfy-Client` header. Pass the

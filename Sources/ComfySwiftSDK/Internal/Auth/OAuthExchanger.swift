@@ -19,7 +19,7 @@ internal actor OAuthExchanger {
             URLQueryItem(name: "redirect_uri",  value: config.redirectURI),
             URLQueryItem(name: "client_id",     value: config.clientId),
             URLQueryItem(name: "code_verifier", value: codeVerifier),
-            URLQueryItem(name: "resource",      value: OAuthConfiguration.resourceParameter),
+            URLQueryItem(name: "resource",      value: config.resource),
         ]
 
         // Exchange lets an HTTP 401 surface as `.authInvalid`, and EVERY HTTP 400 is

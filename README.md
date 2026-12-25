@@ -171,6 +171,18 @@ let client = try await ComfyAuth.signIn(presenter: WebAuthPresenter(), store: my
 `ComfyAuth.signOut(store:)` clears it. Prefer a non-default `OAuthClientConfig`? Pass it as the
 `config:` argument and it is threaded through the exchange and every silent refresh.
 
+The default config, `.comfyIOS`, requests Comfy Cloud access. `.comfyIOSRouter` requests Comfy Router
+access (`comfy-router:models:read` and `comfy-router:models:invoke`) instead, and works only once the
+`comfy-ios` client is granted the Router resource on the server. A token covers one resource, so an
+existing session keeps the access it was issued with until the user signs in again. With
+`.comfyIOSRouter`, use `client.models`. If Comfy Cloud refuses the Router token on a workflow method or
+`validate()`, the call throws `ComfyError.serverRejected` with `.other("oauth_resource_not_cloud")`. The
+session is still valid, so don't sign the user out.
+
+If the server refuses the sign-in request itself, `signIn` throws `ComfyError.authCodeRejected` with the
+server's error code. `ComfyError.authCancelled` means the user dismissed or declined it, or the callback
+gave no reason.
+
 Credentials are held privately and are never logged, returned, or interpolated into error messages. If
 you need the lower-level primitives, `ComfyCloudClient.buildAuthorizationRequest(config:)` and
 `exchangeAuthorizationCode(_:codeVerifier:config:clientIdentity:)` remain available.

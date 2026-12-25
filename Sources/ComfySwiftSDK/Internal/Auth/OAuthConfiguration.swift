@@ -2,7 +2,7 @@ import Foundation
 
 /// The OAuth protocol endpoints and constants shared by every app that embeds the SDK.
 ///
-/// Per-app values (client id, redirect URI/scheme, scopes) are not here — they live in the
+/// Per-app values (client id, redirect URI/scheme, scopes, resource) are not here — they live in the
 /// public ``OAuthClientConfig`` and are passed to the authorization helpers.
 internal enum OAuthConfiguration {
 
@@ -17,6 +17,4 @@ internal enum OAuthConfiguration {
     static let pkceCodeChallengeMethod: String = "S256"
 
     static let tokenEndpointAuthMethod: String = "none"
-
-    static let resourceParameter: String = "https://cloud.comfy.org/api"
 }

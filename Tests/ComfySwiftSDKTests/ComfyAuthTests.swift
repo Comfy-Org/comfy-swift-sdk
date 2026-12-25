@@ -122,6 +122,16 @@ struct ComfyAuthTests {
             == "comfy-ios/1.4.0 comfyswiftsdk/\(ComfySDKInfo.version)")
     }
 
+    @Test("restoreClient refreshes under the config it was given")
+    func restoreClientThreadsConfigIntoRefresh() async throws {
+        let store = InMemoryTokenStore(tokens())
+        let router = try #require(await ComfyAuth.restoreClient(store: store, config: .comfyIOSRouter))
+        #expect(await router.transport.oauthConfig.resource == "https://cloud.comfy.org/router")
+
+        let byDefault = try #require(await ComfyAuth.restoreClient(store: store))
+        #expect(await byDefault.transport.oauthConfig.resource == "https://cloud.comfy.org/api")
+    }
+
     @Test("restoreClient threads the usage source into the client's session")
     func restoreClientThreadsUsageSource() async throws {
         let client = try #require(await ComfyAuth.restoreClient(

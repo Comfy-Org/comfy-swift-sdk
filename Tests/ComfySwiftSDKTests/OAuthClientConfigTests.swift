@@ -53,7 +53,39 @@ struct OAuthClientConfigTests {
         #expect(ComfyCloudClient.oauthCallbackScheme == "org.comfy.ios")
     }
 
+    @Test("resource defaults to the prior hardcoded Comfy Cloud value")
+    func resourceDefaultsToComfyCloud() {
+        #expect(OAuthClientConfig.comfyIOS.resource == "https://cloud.comfy.org/api")
+        let unspecified = OAuthClientConfig(
+            clientId: "acme-app",
+            redirectScheme: "com.acme.app",
+            redirectURI: "com.acme.app://oauth-callback",
+            scopes: ["acme:read"]
+        )
+        #expect(unspecified.resource == "https://cloud.comfy.org/api")
+    }
+
+    @Test("comfyIOSRouter is the comfy-ios client asking for the Router resource and scopes")
+    func comfyIOSRouterPreset() {
+        let config = OAuthClientConfig.comfyIOSRouter
+        #expect(config.clientId == "comfy-ios")
+        #expect(config.redirectScheme == "org.comfy.ios")
+        #expect(config.redirectURI == "org.comfy.ios://oauth-callback")
+        #expect(config.resource == "https://cloud.comfy.org/router")
+        #expect(config.scopes == ["comfy-router:models:read", "comfy-router:models:invoke"])
+    }
+
     // MARK: - Injected config flows into the authorize URL
+
+    @Test("the authorize URL carries the Router config's resource and scopes")
+    func routerConfigFlowsIntoAuthorizeURL() {
+        let request = ComfyCloudClient.buildAuthorizationRequest(config: .comfyIOSRouter)
+        let params = queryItems(of: request.authorizationURL)
+        #expect(params["client_id"] == "comfy-ios")
+        #expect(params["resource"] == "https://cloud.comfy.org/router")
+        #expect(params["scope"] == "comfy-router:models:read comfy-router:models:invoke")
+        #expect(request.config.resource == "https://cloud.comfy.org/router")
+    }
 
     @Test("buildAuthorizationRequest(config:) injects client_id, redirect_uri, and scopes")
     func injectedConfigFlowsIntoAuthorizeURL() {
@@ -67,10 +99,29 @@ struct OAuthClientConfigTests {
         #expect(params["client_id"] == "acme-app")
         #expect(params["redirect_uri"] == "com.acme.app://oauth-callback")
         #expect(params["scope"] == "acme:read acme:write")
-        // Shared protocol params are unchanged by the client config.
+        // Shared protocol params are unchanged by the client config, and a config that names no
+        // resource gets the Comfy Cloud one.
         #expect(params["response_type"] == "code")
         #expect(params["code_challenge_method"] == "S256")
         #expect(params["resource"] == "https://cloud.comfy.org/api")
+    }
+
+    @Test("the authorize URL escapes a literal + and does not double-encode existing escapes")
+    func authorizeURLEscapesPlus() throws {
+        let custom = OAuthClientConfig(
+            clientId: "acme-app",
+            redirectScheme: "com.acme.app",
+            redirectURI: "com.acme.app://oauth-callback",
+            scopes: ["acme:read+write", "acme:list"],
+            resource: "https://acme.example/api+a%20b"
+        )
+        let url = ComfyCloudClient.buildAuthorizationRequest(config: custom).authorizationURL
+        let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQuery)
+        #expect(!query.contains("+"))
+        #expect(query.contains("api%2Ba%2520b"))
+        let params = queryItems(of: url)
+        #expect(params["resource"] == "https://acme.example/api+a%20b")
+        #expect(params["scope"] == "acme:read+write acme:list")
     }
 
     @Test("default buildAuthorizationRequest() still uses the comfyIOS config")
@@ -172,5 +223,86 @@ struct OAuthClientConfigTests {
         } catch {
             Issue.record("Expected .authStateMismatch, got \(error)")
         }
+    }
+
+    private func rejection(ofCallback query: String) -> ComfyError? {
+        let url = URL(string: "org.comfy.ios://oauth-callback?\(query)")!
+        do {
+            _ = try request(state: "test-state-123").extractCode(fromCallback: url)
+            return nil
+        } catch {
+            return error as? ComfyError
+        }
+    }
+
+    @Test("a server refusal on the callback surfaces .authCodeRejected with its code", arguments: [
+        "invalid_target", "invalid_scope", "unauthorized_client", "server_error",
+    ])
+    func extractCodeServerRefusal(code: String) throws {
+        let error = rejection(
+            ofCallback: "error=\(code)&error_description=not%20granted&state=test-state-123"
+        )
+        guard case let .authCodeRejected(reported, detail) = try #require(error) else {
+            Issue.record("Expected .authCodeRejected, got \(String(describing: error))")
+            return
+        }
+        #expect(reported == code)
+        #expect(detail == "not granted")
+    }
+
+    @Test("a callback error description is form-decoded: + is a space, %2B is a plus", arguments: [
+        ("not+granted", "not granted"),
+        ("not%20granted", "not granted"),
+        ("a%2Bb+c", "a+b c"),
+    ])
+    func extractCodeRefusalDecodesDescription(encoded: String, expected: String) throws {
+        let error = rejection(
+            ofCallback: "error=invalid_target&error_description=\(encoded)&state=test-state-123"
+        )
+        guard case let .authCodeRejected(_, detail) = try #require(error) else {
+            Issue.record("Expected .authCodeRejected, got \(String(describing: error))")
+            return
+        }
+        #expect(detail == expected)
+    }
+
+    @Test("a callback error stays .authCancelled when the user declined or state is unverified", arguments: [
+        "error=access_denied&state=test-state-123",
+        "error=&state=test-state-123",
+        "error=invalid_target",
+        "error=invalid_target&state=WRONG-STATE",
+    ])
+    func extractCodeErrorStaysCancelled(query: String) throws {
+        let error = rejection(ofCallback: query)
+        guard case .authCancelled = try #require(error) else {
+            Issue.record("Expected .authCancelled, got \(String(describing: error))")
+            return
+        }
+    }
+
+    @Test("a callback error description never carries the request's own secrets")
+    func extractCodeRefusalRedactsSecrets() throws {
+        let error = rejection(
+            ofCallback: "error=invalid_request&error_description=bad%20test-state-123&state=test-state-123"
+        )
+        guard case let .authCodeRejected(_, detail) = try #require(error) else {
+            Issue.record("Expected .authCodeRejected, got \(String(describing: error))")
+            return
+        }
+        #expect(try #require(detail).contains("test-state-123") == false)
+    }
+
+    // MARK: - resource validation
+
+    @Test("resource must be an absolute URI with no fragment")
+    func resourceValidation() {
+        #expect(OAuthClientConfig.isValidResource("https://cloud.comfy.org/api"))
+        #expect(OAuthClientConfig.isValidResource("https://cloud.comfy.org/router"))
+        #expect(OAuthClientConfig.isValidResource("urn:acme:api"))
+        #expect(!OAuthClientConfig.isValidResource(""))
+        #expect(!OAuthClientConfig.isValidResource("/router"))
+        #expect(!OAuthClientConfig.isValidResource("cloud.comfy.org/router"))
+        #expect(!OAuthClientConfig.isValidResource("https://cloud.comfy.org/router#x"))
+        #expect(!OAuthClientConfig.isValidResource("https://cloud.comfy.org/router#"))
     }
 }

@@ -42,7 +42,7 @@ internal enum OAuthTokenEndpoint {
     /// `.network(URLError(.badServerResponse))` describes.
     /// - Parameter isRefreshGrant: `true` for the refresh grant, which classifies a
     ///   dead session differently from the authorization-code grant in two places:
-    ///   an HTTP 400 `invalid_grant` becomes `.authExpired`, and an HTTP 401/403
+    ///   an HTTP 400 `invalid_grant` or `invalid_target` becomes `.authExpired`, and an HTTP 401/403
     ///   (`ComfyError.authInvalid` from `Transport.checkStatus`) is remapped to
     ///   `.authExpired` as well. Exchange callers pass `false`: a rejected
     ///   authorization code is a failed *sign-in*, not an expired session, so
@@ -135,7 +135,9 @@ internal enum OAuthTokenEndpoint {
     ///
     /// On the REFRESH grant `invalid_grant` is the one recoverable-by-re-authentication
     /// case: the refresh token is expired, revoked, reused, or unknown to the server,
-    /// and `.authExpired` is what routes the user back through sign-in. Every other
+    /// and `.authExpired` is what routes the user back through sign-in. `invalid_target`
+    /// (RFC 8707 §2) joins it: the stored token was issued for a different resource than
+    /// the config names, and only a new sign-in can issue one for this resource. Every other
     /// code there (`invalid_request`, `invalid_client`, `unauthorized_client`,
     /// `unsupported_grant_type` — a malformed request, i.e. a client bug) and an
     /// unparseable body surface as `.unknown(OAuthTokenEndpointError)` rather than
@@ -158,9 +160,41 @@ internal enum OAuthTokenEndpoint {
         // Redaction is deliberately NOT applied here: it is the one step that can
         // destroy a genuine code, and an `invalid_grant` cannot contain one of the
         // request's own secrets for it to strike out.
-        if isRefreshGrant, normalizeCode(dto.error) == "invalid_grant" {
+        if isRefreshGrant, ["invalid_grant", "invalid_target"].contains(normalizeCode(dto.error)) {
             return .authExpired
         }
+        let (code, detail) = reportable(
+            error: dto.error,
+            description: dto.errorDescription,
+            redacting: secrets
+        )
+        guard isRefreshGrant else {
+            return .authCodeRejected(code: code, detail: detail)
+        }
+        return .unknown(underlying: OAuthTokenEndpointError(code: code, detail: detail))
+    }
+
+    /// Classifies an RFC 6749 §4.1.2.1 error delivered on the authorize callback instead of a code.
+    ///
+    /// `access_denied` is the user declining consent, so it stays `.authCancelled`. Anything else
+    /// is the server refusing the request, which an app must be able to tell from a dismissal.
+    static func authorizationRejection(
+        error: String,
+        description: String?,
+        redacting secrets: [String]
+    ) -> ComfyError {
+        let (code, detail) = reportable(error: error, description: description, redacting: secrets)
+        guard let code, code != "access_denied" else { return .authCancelled }
+        return .authCodeRejected(code: code, detail: detail)
+    }
+
+    /// Scrubs a server-supplied `error` / `error_description` pair into the form a public error
+    /// carries. Either half is `nil` when nothing usable is left.
+    private static func reportable(
+        error: String,
+        description: String?,
+        redacting secrets: [String]
+    ) -> (code: String?, detail: String?) {
         // The length floor applies to the RFC code ONLY — see
         // `minimumSecretLengthForCodeRedaction`. `error_description` is free text a
         // server can echo a credential into, so every non-empty secret is struck
@@ -175,24 +209,17 @@ internal enum OAuthTokenEndpoint {
         // 64-byte bound `ComfyError.authCodeRejected` documents unconditionally by
         // half. Re-clamping is idempotent for every ordinary code.
         let code = OAuthTokenEndpointError.clamp(
-            normalizeCode(scrub(dto.error, redacting: codeSecrets, to: 64)),
+            normalizeCode(scrub(error, redacting: codeSecrets, to: 64)),
             to: 64
         )
-        let detail = dto.errorDescription.map { scrub($0, redacting: secrets, to: 200) }
+        let detail = description.map { scrub($0, redacting: secrets, to: 200) }
         // Empty is `nil` for BOTH fields. An `error` that is empty (or only separators)
         // carries nothing a consumer can branch on, and an `error_description` that was
         // sent empty — or that `sanitize` reduced to empty — carries nothing to show.
         // `OAuthTokenEndpointError.description` hides an empty `detail` behind its own
         // check, but `ComfyError.authCodeRejected` is a bare payload with no renderer,
         // so without this a consumer's `if let detail { show(detail) }` renders blank.
-        let reportableCode = code.isEmpty ? nil : code
-        let reportableDetail = (detail?.isEmpty == true) ? nil : detail
-        guard isRefreshGrant else {
-            return .authCodeRejected(code: reportableCode, detail: reportableDetail)
-        }
-        return .unknown(
-            underlying: OAuthTokenEndpointError(code: reportableCode, detail: reportableDetail)
-        )
+        return (code.isEmpty ? nil : code, (detail?.isEmpty == true) ? nil : detail)
     }
 
     /// The single normalization applied to an endpoint-supplied RFC 6749 §5.2 `error`

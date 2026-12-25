@@ -33,13 +33,16 @@ extension ComfyAuth {
     ///     ``ComfyCloudClient/init(credential:config:routerBaseURL:projectId:clientIdentity:usageSource:)``.
     /// - Returns: A refreshable ``ComfyCloudClient`` authenticated with the freshly minted tokens.
     /// - Throws: ``ComfyError/authCancelled`` if the user dismisses the web session or the callback
-    ///   carries no code; ``ComfyError/authStateMismatch`` if the callback's `state` is absent or does
-    ///   not match; ``ComfyError/authInvalid`` if the token endpoint returns an empty access or
-    ///   refresh token; ``ComfyError/authCodeRejected(code:detail:)`` if the token endpoint
+    ///   carries no code and no server error reported as below; ``ComfyError/authStateMismatch`` if
+    ///   the callback carries a code but its `state` is absent or does not match;
+    ///   ``ComfyError/authInvalid`` if the token endpoint returns an empty access or
+    ///   refresh token; ``ComfyError/authCodeRejected(code:detail:)`` if the callback
+    ///   carries the request's `state` and a non-empty server `error` other than
+    ///   `access_denied`, or the token endpoint
     ///   refuses the code-for-tokens exchange (HTTP 400), whose `code` distinguishes the
     ///   `"invalid_grant"` case a fresh sign-in clears — expired, already redeemed, or
-    ///   mismatched against the PKCE verifier — from the other RFC 6749 §5.2 codes, which
-    ///   report a malformed request or client-configuration bug that retrying sign-in
+    ///   mismatched against the PKCE verifier — from the codes that
+    ///   report a malformed request or client-configuration bug, which retrying sign-in
     ///   cannot fix;
     ///   and any ``ComfyError`` the token exchange or the store's
     ///   ``ComfyTokenStore/save(_:)`` raises — all propagated unchanged.
@@ -90,8 +93,8 @@ extension ComfyAuth {
             url: request.authorizationURL,
             callbackURLScheme: config.redirectScheme
         )
-        // Security-critical: `.authCancelled` on a code-less callback, `.authStateMismatch` on a
-        // CSRF/misconfiguration — done by the SDK, never the presenter.
+        // Security-critical: `.authCancelled` or `.authCodeRejected` on a code-less callback,
+        // `.authStateMismatch` on a CSRF/misconfiguration — done by the SDK, never the presenter.
         let code = try request.extractCode(fromCallback: callback)
         let tokens = try await exchange(code, request.codeVerifier, config)
         // A well-formed-but-empty token pair (malformed JSON that still decodes) would otherwise be
