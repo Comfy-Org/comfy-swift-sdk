@@ -66,8 +66,10 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
 - With a refreshable OAuth client, a new sign-in no longer mixes with requests already in progress.
   A call made after the new sign-in no longer joins the previous sign-in's token refresh, so it is not
   sent with the old access token and does not get the old sign-in's `ComfyError.authExpired`. A request
-  that gets a `401` after the new sign-in throws `ComfyError.cancelled` instead of being sent again,
-  and possibly billed, as the new one. Signing in again as the same user also counts as a new sign-in.
+  sent with the client's own token that gets a `401` after the new sign-in throws `ComfyError.cancelled`
+  instead of being sent again, and possibly billed, as the new one. A realtime upgrade opened with your
+  own `idToken` is never sent again, and still throws `ComfyError.authInvalid` on a `401`. Signing in
+  again as the same user also counts as a new sign-in.
   A workflow submit stays with the sign-in that uploaded its images. `subscribe` and a run handed to the
   queue still use the stored sign-in for each request they make; when a new sign-in stops a `subscribe`,
   the request is left running rather than cancelled on the server.

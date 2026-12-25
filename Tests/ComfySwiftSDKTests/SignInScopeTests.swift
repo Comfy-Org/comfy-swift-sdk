@@ -2,6 +2,11 @@ import Testing
 import Foundation
 @testable import ComfySwiftSDK
 
+/// Marks the call whose token reads `SignInScopeTests.refreshEndingDuringRead` holds.
+private enum SecondCall {
+    @TaskLocal static var isCurrent = false
+}
+
 /// A call, and the refresh it shares, stay with the sign-in that started them.
 @Suite("Sign-in scope", .serialized)
 struct SignInScopeTests {
@@ -121,10 +126,15 @@ struct SignInScopeTests {
         }
     }
 
-    /// Time for a just-started call to reach the refresh it has to wait for. If it were too short the
-    /// call would find no refresh running and the test would pass without covering the wait, never
-    /// fail spuriously.
-    private static func settle() async throws { try await Task.sleep(for: .milliseconds(200)) }
+    /// Waits until `count` calls are waiting on the running refresh. The bound turns a call that
+    /// never gets there into a failure rather than a hang.
+    private static func waiters(_ count: Int, on transport: Transport) async throws {
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await transport.refreshWaiters.count != count, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(await transport.refreshWaiters.count == count)
+    }
 
     // MARK: - Shared refresh
 
@@ -154,7 +164,7 @@ struct SignInScopeTests {
         await saved.wait()
         store.put(Self.stored("B"))
         let new = Task { await Self.outcome { try await transport.validateAuth() } }
-        try await Self.settle()
+        try await Self.waiters(2, on: transport)
         release.signal()
 
         #expect(await new.value == "success")
@@ -190,7 +200,7 @@ struct SignInScopeTests {
         await refreshStarted.wait()
         store.put(Self.stored("B"))
         let new = Task { await Self.outcome { try await transport.validateAuth() } }
-        try await Self.settle()
+        try await Self.waiters(2, on: transport)
         // Waiting, not refreshing alongside the old one.
         #expect(refreshes.events == ["refresh-A-1"])
         gate.open()
@@ -229,8 +239,7 @@ struct SignInScopeTests {
         await refreshStarted.wait()
         store.put(Self.stored("B"))
         let new = Task { await Self.outcome { try await transport.validateAuth() } }
-        try await Self.settle()
-        #expect(await transport.refreshWaiters.count == 2)
+        try await Self.waiters(2, on: transport)
         new.cancel()
 
         // At once, while the refresh is still held, and leaving only the old call's waiter.
@@ -377,6 +386,98 @@ struct SignInScopeTests {
         try await Self.transport(store, expiresIn: 900).validateAuth()
         #expect(sends.events == [Self.token("A"), Self.token("A", "rotated")])
         #expect(refreshes.events == ["refresh-A-2"])
+    }
+
+    /// Two calls get a `401`. The second is still reading the stored sign-in when the first one's
+    /// refresh ends, with `refreshStatus`.
+    private func refreshEndingDuringRead(
+        refreshStatus: Int
+    ) async throws -> (outcomes: [String], sends: [String], refreshes: [String]) {
+        let sends = EventLog()
+        let refreshes = EventLog()
+        let refreshStarted = Latch()
+        let finishRefresh = Latch()
+        TestURLProtocol.install { request in
+            if Self.isRefresh(request) {
+                refreshes.record(Self.redeemed(request))
+                guard refreshStatus == 200 else {
+                    return Self.respond(request, refreshStatus, #"{"error":"invalid_grant"}"#)
+                }
+                return Self.rotated(request)
+            }
+            sends.record(Self.bearer(request))
+            return Self.respond(request, Self.bearer(request) == Self.token("A") ? 401 : 200)
+        }
+        defer { TestURLProtocol.uninstall() }
+
+        let store = Store(Self.stored("A"))
+        let reads = EventLog()
+        let reading = Latch()
+        let release = Latch()
+        let transport = Transport(
+            session: TestURLProtocol.makeStubSession(),
+            baseURL: URL(string: "https://cloud.comfy.org")!,
+            credential: .oauthRefreshable(
+                tokenProvider: {
+                    let token = try await store.load()?.accessToken ?? ""
+                    if SecondCall.isCurrent {
+                        reads.record("read")
+                        // The first read stamps the request, the second follows its `401`.
+                        if reads.events.count == 2 {
+                            reading.signal()
+                            await release.wait()
+                        }
+                    }
+                    return token
+                },
+                // Held here and not in the stub, which answers one request at a time.
+                refreshProvider: {
+                    let token = try await store.load()?.refreshToken ?? ""
+                    refreshStarted.signal()
+                    await finishRefresh.wait()
+                    return token
+                },
+                tokenStore: { response in
+                    store.put(ComfyStoredTokens(
+                        accessToken: response.accessToken,
+                        refreshToken: "refresh-A-rotated",
+                        expiresAt: Date().addingTimeInterval(900)
+                    ))
+                },
+                expiryProvider: { Date().addingTimeInterval(900) }
+            )
+        )
+
+        let first = Task { await Self.outcome { try await transport.validateAuth() } }
+        await refreshStarted.wait()
+        let second = Task {
+            await SecondCall.$isCurrent.withValue(true) {
+                await Self.outcome { try await transport.validateAuth() }
+            }
+        }
+        await reading.wait()
+        finishRefresh.signal()
+        let firstOutcome = await first.value
+        release.signal()
+        return ([firstOutcome, await second.value], sends.events, refreshes.events)
+    }
+
+    @Test("a 401 retry uses a refresh that ended while it was reading the sign-in")
+    func refresh_ended_during_retry_read() async throws {
+        let result = try await refreshEndingDuringRead(refreshStatus: 200)
+        #expect(result.outcomes == ["success", "success"])
+        #expect(result.refreshes == ["refresh-A-1"])
+        #expect(result.sends.sorted() == [
+            Self.token("A"), Self.token("A"), Self.token("A", "rotated"), Self.token("A", "rotated")
+        ].sorted())
+    }
+
+    @Test("a 401 retry shares the failure of a refresh that ended while it was reading the sign-in")
+    func refresh_failed_during_retry_read() async throws {
+        let result = try await refreshEndingDuringRead(refreshStatus: 400)
+        #expect(result.outcomes == ["ComfyError.authExpired", "ComfyError.authExpired"])
+        #expect(result.refreshes == ["refresh-A-1"])
+        #expect(result.sends == [Self.token("A"), Self.token("A")])
     }
 
     @Test("signing out during a call still ends in authExpired")

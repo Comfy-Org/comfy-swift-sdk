@@ -21,6 +21,10 @@ internal actor Transport {
     private var isRefreshing = false
     /// The sign-in the running refresh was started for; `nil` when unknown or none is running.
     private var refreshSignIn: String?
+    /// How many refreshes have ended, and how the last one did, so a `401` retry can tell that one
+    /// ended while it was reading the stored sign-in.
+    private var endedRefreshes = 0
+    private var lastRefresh: (signIn: String?, error: (any Error)?)?
     /// One entry per caller waiting on the running refresh. A caller that gives up removes its own.
     private(set) var refreshWaiters: [RouterRealtimeOneShot<OAuthTokenResponse>] = []
 
@@ -130,6 +134,12 @@ internal actor Transport {
     /// Called by the refresh and not by a caller, who may stop waiting first: a second refresh
     /// started meanwhile would spend the same refresh token twice.
     private func finishRefresh(_ result: Result<OAuthTokenResponse, any Error>) {
+        endedRefreshes += 1
+        if case .failure(let error) = result {
+            lastRefresh = (refreshSignIn, error)
+        } else {
+            lastRefresh = (refreshSignIn, nil)
+        }
         isRefreshing = false
         refreshSignIn = nil
         let waiters = refreshWaiters
@@ -193,16 +203,24 @@ internal actor Transport {
         do {
             return try await SignInScope.$current.withValue(scope) { try await perform() }
         } catch ComfyError.authInvalid {
+            let endedBefore = endedRefreshes
             repeat {
                 guard !SignInID.differ(scope.signIn, try await currentSignIn()) else {
                     throw ComfyError.cancelled
                 }
             } while try await waitOutForeignRefresh(scope.signIn)
-            _ = try await performRefresh(
-                for: scope.signIn,
-                refreshProvider: refreshProvider,
-                tokenStore: tokenStore
-            )
+            // A refresh for this sign-in that ended during that read counts as this call's one
+            // refresh. Starting another would rotate a token that was only just issued.
+            if endedRefreshes != endedBefore, let last = lastRefresh,
+               !SignInID.differ(last.signIn, scope.signIn) {
+                if let error = last.error { throw await failure(error, on: scope.signIn) }
+            } else {
+                _ = try await performRefresh(
+                    for: scope.signIn,
+                    refreshProvider: refreshProvider,
+                    tokenStore: tokenStore
+                )
+            }
             do {
                 // Same scope, so `applyAuth` refuses a sign-in that landed after the refresh.
                 return try await SignInScope.$current.withValue(scope) { try await perform() }
