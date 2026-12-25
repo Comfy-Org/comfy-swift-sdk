@@ -170,6 +170,11 @@ let client = try await ComfyAuth.signIn(presenter: WebAuthPresenter(), store: my
 `ComfyAuth.signOut(store:)` clears it. Prefer a non-default `OAuthClientConfig`? Pass it as the
 `config:` argument and it is threaded through the exchange and every silent refresh.
 
+The default config, `.comfyIOS`, requests Comfy Cloud access. `.comfyIOSRouter` requests Comfy Router
+access (`comfy-router:models:read` and `comfy-router:models:invoke`) instead, and works only once the
+`comfy-ios` client is granted the Router resource on the server. A token covers one resource, so an
+existing session keeps the access it was issued with until the user signs in again.
+
 Credentials are held privately and are never logged, returned, or interpolated into error messages. If
 you need the lower-level primitives, `ComfyCloudClient.buildAuthorizationRequest(config:)` and
 `exchangeAuthorizationCode(_:codeVerifier:config:clientIdentity:)` remain available.

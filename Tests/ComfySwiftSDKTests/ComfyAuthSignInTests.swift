@@ -232,14 +232,15 @@ struct ComfyAuthSignInTests {
             clientId: "acme-app",
             redirectScheme: "com.acme.app",
             redirectURI: "com.acme.app://cb",
-            scopes: ["comfy-cloud:jobs:read"]
+            scopes: ["acme:read"],
+            resource: "https://acme.example/api"
         )
         let store = InMemoryTokenStore()
         let exchange = CapturedExchange()
         let seen = CapturedPresentation()
         let presenter = FakePresenter(behavior: .validCallback(code: "c"), seen: seen)
 
-        _ = try await ComfyAuth.signIn(
+        let client = try await ComfyAuth.signIn(
             presenter: presenter,
             store: store,
             config: custom,
@@ -247,6 +248,8 @@ struct ComfyAuthSignInTests {
         )
 
         #expect(exchange.config?.clientId == "acme-app")
+        #expect(exchange.config?.resource == "https://acme.example/api")
+        #expect(await client.transport.oauthConfig.resource == "https://acme.example/api")
         #expect(seen.scheme == "com.acme.app")
     }
 

@@ -21,7 +21,8 @@ public final class ComfyCloudClient: Sendable {
 
     private static let baseURL: URL = URL(string: "https://cloud.comfy.org")!
 
-    private let transport: Transport
+    /// Internal so tests can assert the OAuth config a factory threaded into the refresh path.
+    let transport: Transport
     private let webSocketSession: WebSocketSession
     private let reattachCoordinator: ReattachCoordinator
 
@@ -50,8 +51,9 @@ public final class ComfyCloudClient: Sendable {
     ///     provider. See ``ComfyCredential``.
     ///   - config: The OAuth client config the tokens were minted under. In
     ///     ``ComfyCredential/oauthRefreshable(tokenProvider:refreshProvider:tokenStore:expiryProvider:)``
-    ///     mode the SDK-owned refresh grant sends this config's ``OAuthClientConfig/clientId``, which
-    ///     per RFC 6749 §6 must match the client the token was issued to. Pass the same config used
+    ///     mode the SDK-owned refresh grant sends this config's ``OAuthClientConfig/clientId`` and
+    ///     ``OAuthClientConfig/resource``, which must match the client and resource the token was
+    ///     issued for. Pass the same config used
     ///     with ``buildAuthorizationRequest(config:)`` / ``exchangeAuthorizationCode(_:codeVerifier:config:clientIdentity:)``
     ///     (available as ``OAuthAuthorizationRequest/config``). Defaults to ``OAuthClientConfig/comfyIOS``;
     ///     ignored for non-refreshable credentials.
@@ -252,8 +254,8 @@ public final class ComfyCloudClient: Sendable {
     /// `ASWebAuthenticationSession`, then redeem the returned code with
     /// ``exchangeAuthorizationCode(_:codeVerifier:config:clientIdentity:)``.
     ///
-    /// - Parameter config: The OAuth client parameters (client id, redirect URI, scopes) to
-    ///   build the request for. Defaults to ``OAuthClientConfig/comfyIOS``.
+    /// - Parameter config: The OAuth client parameters (client id, redirect URI, scopes,
+    ///   resource) to build the request for. Defaults to ``OAuthClientConfig/comfyIOS``.
     /// - Returns: An ``OAuthAuthorizationRequest`` carrying the authorize URL, `state`, and the
     ///   `codeVerifier` to retain for the token exchange. The verifier and state are secrets — do
     ///   not log them.
@@ -284,7 +286,7 @@ public final class ComfyCloudClient: Sendable {
             URLQueryItem(name: "code_challenge", value: codeChallenge),
             URLQueryItem(name: "code_challenge_method", value: OAuthConfiguration.pkceCodeChallengeMethod),
             URLQueryItem(name: "scope", value: config.scopes.joined(separator: " ")),
-            URLQueryItem(name: "resource", value: OAuthConfiguration.resourceParameter),
+            URLQueryItem(name: "resource", value: config.resource),
             URLQueryItem(name: "redirect_uri", value: config.redirectURI),
         ]
         guard let url = components.url else {
@@ -310,8 +312,8 @@ public final class ComfyCloudClient: Sendable {
     ///   - code: The authorization code from the callback URL.
     ///   - codeVerifier: The PKCE verifier from the originating
     ///     ``buildAuthorizationRequest(config:)``.
-    ///   - config: The OAuth client parameters (client id, redirect URI) to redeem against. Must
-    ///     match the config the authorization request was built with — pass the request's
+    ///   - config: The OAuth client parameters (client id, redirect URI, resource) to redeem
+    ///     against. Must match the config the authorization request was built with — pass the request's
     ///     ``OAuthAuthorizationRequest/config`` to keep them in lockstep. Defaults to
     ///     ``OAuthClientConfig/comfyIOS``.
     ///   - clientIdentity: The app embedding the SDK, sent in the `X-Comfy-Client` header. Pass the

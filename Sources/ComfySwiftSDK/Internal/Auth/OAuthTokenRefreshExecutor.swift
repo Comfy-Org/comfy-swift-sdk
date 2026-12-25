@@ -10,7 +10,7 @@ internal actor OAuthTokenRefreshExecutor {
 
     internal func refresh(
         using refreshToken: String,
-        clientId: String = OAuthClientConfig.comfyIOS.clientId
+        config: OAuthClientConfig = .comfyIOS
     ) async throws -> OAuthTokenResponse {
         let queryItems = [
             URLQueryItem(name: "grant_type",    value: "refresh_token"),
@@ -19,8 +19,9 @@ internal actor OAuthTokenRefreshExecutor {
             // so this is threaded from the client's OAuthClientConfig (Transport.oauthConfig) rather
             // than pinned to comfy-ios — a token minted under a custom config would otherwise be
             // rejected on refresh, silently logging the app out at access-token expiry.
-            URLQueryItem(name: "client_id",     value: clientId),
-            URLQueryItem(name: "resource",      value: OAuthConfiguration.resourceParameter),
+            URLQueryItem(name: "client_id",     value: config.clientId),
+            // The resource comes from the same config: it must name the one the token was issued for.
+            URLQueryItem(name: "resource",      value: config.resource),
         ]
 
         // A rejected refresh token must drive re-authentication, not a retry. The

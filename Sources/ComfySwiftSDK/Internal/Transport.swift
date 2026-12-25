@@ -5,7 +5,9 @@ internal actor Transport {
     private let session: URLSession
     private let baseURL: URL
     private let credential: ComfyCredential
-    private let oauthConfig: OAuthClientConfig
+    /// The config the refresh grant is sent under. Internal so tests can assert which one a client
+    /// factory threaded through.
+    let oauthConfig: OAuthClientConfig
     private let projectId: String?
 
     static let projectHeader = "X-Comfy-Project-ID"
@@ -38,7 +40,7 @@ internal actor Transport {
         let task = Task<OAuthTokenResponse, Error> {
             let executor = OAuthTokenRefreshExecutor(session: self.session)
             let refreshToken = try await refreshProvider()
-            let newTokens = try await executor.refresh(using: refreshToken, clientId: self.oauthConfig.clientId)
+            let newTokens = try await executor.refresh(using: refreshToken, config: self.oauthConfig)
             try await tokenStore(newTokens)
             return newTokens
         }

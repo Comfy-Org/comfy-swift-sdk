@@ -53,7 +53,39 @@ struct OAuthClientConfigTests {
         #expect(ComfyCloudClient.oauthCallbackScheme == "org.comfy.ios")
     }
 
+    @Test("resource defaults to the prior hardcoded Comfy Cloud value")
+    func resourceDefaultsToComfyCloud() {
+        #expect(OAuthClientConfig.comfyIOS.resource == "https://cloud.comfy.org/api")
+        let unspecified = OAuthClientConfig(
+            clientId: "acme-app",
+            redirectScheme: "com.acme.app",
+            redirectURI: "com.acme.app://oauth-callback",
+            scopes: ["acme:read"]
+        )
+        #expect(unspecified.resource == "https://cloud.comfy.org/api")
+    }
+
+    @Test("comfyIOSRouter is the comfy-ios client asking for the Router resource and scopes")
+    func comfyIOSRouterPreset() {
+        let config = OAuthClientConfig.comfyIOSRouter
+        #expect(config.clientId == "comfy-ios")
+        #expect(config.redirectScheme == "org.comfy.ios")
+        #expect(config.redirectURI == "org.comfy.ios://oauth-callback")
+        #expect(config.resource == "https://cloud.comfy.org/router")
+        #expect(config.scopes == ["comfy-router:models:read", "comfy-router:models:invoke"])
+    }
+
     // MARK: - Injected config flows into the authorize URL
+
+    @Test("the authorize URL carries the Router config's resource and scopes")
+    func routerConfigFlowsIntoAuthorizeURL() {
+        let request = ComfyCloudClient.buildAuthorizationRequest(config: .comfyIOSRouter)
+        let params = queryItems(of: request.authorizationURL)
+        #expect(params["client_id"] == "comfy-ios")
+        #expect(params["resource"] == "https://cloud.comfy.org/router")
+        #expect(params["scope"] == "comfy-router:models:read comfy-router:models:invoke")
+        #expect(request.config.resource == "https://cloud.comfy.org/router")
+    }
 
     @Test("buildAuthorizationRequest(config:) injects client_id, redirect_uri, and scopes")
     func injectedConfigFlowsIntoAuthorizeURL() {
@@ -67,7 +99,8 @@ struct OAuthClientConfigTests {
         #expect(params["client_id"] == "acme-app")
         #expect(params["redirect_uri"] == "com.acme.app://oauth-callback")
         #expect(params["scope"] == "acme:read acme:write")
-        // Shared protocol params are unchanged by the client config.
+        // Shared protocol params are unchanged by the client config, and a config that names no
+        // resource gets the Comfy Cloud one.
         #expect(params["response_type"] == "code")
         #expect(params["code_challenge_method"] == "S256")
         #expect(params["resource"] == "https://cloud.comfy.org/api")

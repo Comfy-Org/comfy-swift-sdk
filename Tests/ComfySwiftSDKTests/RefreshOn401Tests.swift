@@ -248,6 +248,45 @@ struct RefreshOn401Tests {
         #expect(tokenBox.accessToken == Self.freshToken)
     }
 
+    @Test("a client's refresh sends its config's resource, 401-triggered and proactive", arguments: [
+        (OAuthClientConfig.comfyIOS, "https://cloud.comfy.org/api", 300.0),
+        (OAuthClientConfig.comfyIOSRouter, "https://cloud.comfy.org/router", 300.0),
+        (OAuthClientConfig.comfyIOS, "https://cloud.comfy.org/api", 30.0),
+        (OAuthClientConfig.comfyIOSRouter, "https://cloud.comfy.org/router", 30.0),
+    ])
+    func refresh_sends_config_resource(
+        config: OAuthClientConfig,
+        resource: String,
+        expiryOffset: TimeInterval
+    ) async throws {
+        let bodies = EventLog()
+        TestURLProtocol.install { request in
+            if request.url?.path == "/oauth/token" {
+                bodies.record(String(decoding: OAuthExchangeTests.bodyData(of: request), as: UTF8.self))
+                return Self.ok(request, body: Self.refreshResponseJSON)
+            }
+            let auth = request.value(forHTTPHeaderField: "Authorization")
+            return auth == "Bearer \(Self.freshToken)" ? Self.ok(request) : Self.unauthorized(request)
+        }
+        defer { TestURLProtocol.uninstall() }
+
+        let client = ComfyCloudClient(
+            credential: makeRefreshableCredential(
+                tokenBox: TokenBox(Self.staleToken),
+                expiryOffset: expiryOffset
+            ),
+            config: config,
+            projectId: nil,
+            session: TestURLProtocol.makeStubSession()
+        )
+        try await client.validate()
+
+        #expect(bodies.events.count == 1)
+        var form = URLComponents()
+        form.percentEncodedQuery = bodies.events.first
+        #expect(form.queryItems?.first { $0.name == "resource" }?.value == resource)
+    }
+
     @Test("second 401 after a successful refresh surfaces .authExpired, never a loop")
     func second_401_after_refresh_surfaces_authExpired() async throws {
         let refreshCounter = CallCounter()

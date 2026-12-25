@@ -3,9 +3,10 @@ import Foundation
 /// The per-app OAuth client parameters the SDK's authorization primitives are keyed on.
 ///
 /// These are the values that differ between apps that embed the SDK — the registered
-/// `clientId`, the custom URL scheme the app owns, its full redirect URI, and the scopes it
-/// requests. The shared protocol endpoints (issuer, authorize, token, and metadata URLs) are
-/// not part of this config; they live in the SDK and are the same for every app.
+/// `clientId`, the custom URL scheme the app owns, its full redirect URI, the scopes it
+/// requests, and the resource those scopes belong to. The shared protocol endpoints (issuer,
+/// authorize, token, and metadata URLs) are not part of this config; they live in the SDK and are
+/// the same for every app.
 ///
 /// Pass a value to ``ComfyCloudClient/buildAuthorizationRequest(config:)`` and
 /// ``ComfyCloudClient/exchangeAuthorizationCode(_:codeVerifier:config:clientIdentity:)``. Apps that don't
@@ -30,6 +31,16 @@ public struct OAuthClientConfig: Sendable {
     /// Joined with a single space to form the `scope` request parameter.
     public let scopes: [String]
 
+    /// The protected resource this app's tokens are for, sent as the RFC 8707 `resource` parameter
+    /// on the authorize request, the authorization-code exchange, and every token refresh.
+    ///
+    /// Defaults to the Comfy Cloud resource, `https://cloud.comfy.org/api`. A token is bound to one
+    /// resource, and ``scopes`` must be scopes of that resource.
+    ///
+    /// A session keeps the resource it was issued for: restoring stored tokens under a config with
+    /// a different resource does not move them to it. The user has to sign in again.
+    public let resource: String
+
     /// Creates an OAuth client configuration.
     ///
     /// `redirectURI`'s scheme must equal `redirectScheme`: the SDK sends `redirectURI` to the
@@ -43,11 +54,13 @@ public struct OAuthClientConfig: Sendable {
     ///   - redirectScheme: The custom URL scheme this app owns for its callback.
     ///   - redirectURI: The full redirect URI (its scheme must be `redirectScheme`).
     ///   - scopes: The OAuth scopes to request, one element per scope.
+    ///   - resource: The protected resource to request tokens for. Defaults to Comfy Cloud.
     public init(
         clientId: String,
         redirectScheme: String,
         redirectURI: String,
-        scopes: [String]
+        scopes: [String],
+        resource: String = "https://cloud.comfy.org/api"
     ) {
         precondition(
             URL(string: redirectURI)?.scheme?.caseInsensitiveCompare(redirectScheme) == .orderedSame,
@@ -58,6 +71,7 @@ public struct OAuthClientConfig: Sendable {
         self.redirectScheme = redirectScheme
         self.redirectURI = redirectURI
         self.scopes = scopes
+        self.resource = resource
     }
 
     /// The configuration for the first-party Comfy iOS app.
@@ -74,5 +88,27 @@ public struct OAuthClientConfig: Sendable {
             "comfy-cloud:jobs:read", "comfy-cloud:jobs:write",
             "comfy-cloud:files:read", "comfy-cloud:files:write",
         ]
+    )
+
+    /// The first-party Comfy iOS client, requesting Comfy Router access instead of Comfy Cloud.
+    ///
+    /// Same client id and redirect as ``comfyIOS``, but tokens are issued for the Comfy Router
+    /// resource and carry the Router model scopes, not the `comfy-cloud` workflow, job, and file
+    /// scopes.
+    ///
+    /// - Important: This only works once the `comfy-ios` client has been granted the `comfy-router`
+    ///   resource on the server. Until then the server refuses the authorize request and redirects
+    ///   back without a code, which sign-in reports as ``ComfyError/authCancelled``.
+    ///
+    /// - Important: Sessions already issued under ``comfyIOS`` keep the Comfy Cloud resource until
+    ///   the user signs in again. Passing this config to
+    ///   ``ComfyAuth/restoreClient(store:config:clientIdentity:)`` does not add Router scopes to
+    ///   them, so sign the user in again when switching an app to this config.
+    public static let comfyIOSRouter = OAuthClientConfig(
+        clientId: comfyIOS.clientId,
+        redirectScheme: comfyIOS.redirectScheme,
+        redirectURI: comfyIOS.redirectURI,
+        scopes: ["comfy-router:models:read", "comfy-router:models:invoke"],
+        resource: "https://cloud.comfy.org/router"
     )
 }

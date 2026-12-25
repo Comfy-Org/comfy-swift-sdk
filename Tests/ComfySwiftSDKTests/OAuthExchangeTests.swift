@@ -26,7 +26,7 @@ struct OAuthExchangeTests {
         return Dictionary(items.map { ($0.name, $0.value ?? "") }) { _, last in last }
     }
 
-    private static func bodyData(of request: URLRequest) -> Data {
+    static func bodyData(of request: URLRequest) -> Data {
         if let body = request.httpBody { return body }
         guard let stream = request.httpBodyStream else { return Data() }
         stream.open()
@@ -183,7 +183,7 @@ struct OAuthExchangeTests {
         defer { TestURLProtocol.uninstall() }
 
         let executor = OAuthTokenRefreshExecutor(session: TestURLProtocol.makeStubSession())
-        _ = try await executor.refresh(using: "old-refresh", clientId: "acme-app")
+        _ = try await executor.refresh(using: "old-refresh", config: Self.acmeConfig)
 
         let fields = formFields(box.body)
         #expect(fields["grant_type"] == "refresh_token")
@@ -207,7 +207,7 @@ struct OAuthExchangeTests {
         // (would otherwise split into an injected form field).
         let trickyToken = "ab+cd/ef=gh&ij"
         let executor = OAuthTokenRefreshExecutor(session: TestURLProtocol.makeStubSession())
-        _ = try await executor.refresh(using: trickyToken, clientId: "acme-app")
+        _ = try await executor.refresh(using: trickyToken, config: Self.acmeConfig)
 
         let raw = String(data: box.body, encoding: .utf8) ?? ""
         #expect(raw.contains("refresh_token=ab%2Bcd%2Fef%3Dgh%26ij"))
@@ -232,6 +232,55 @@ struct OAuthExchangeTests {
         _ = try await executor.refresh(using: "old-refresh")
 
         #expect(formFields(box.body)["client_id"] == "comfy-ios")
+        #expect(formFields(box.body)["resource"] == "https://cloud.comfy.org/api")
+    }
+
+    private static let acmeConfig = OAuthClientConfig(
+        clientId: "acme-app",
+        redirectScheme: "com.acme.app",
+        redirectURI: "com.acme.app://oauth-callback",
+        scopes: ["acme:read"]
+    )
+
+    @Test("exchange sends the Router config's resource")
+    func exchangeSendsRouterResource() async throws {
+        let box = CapturedRequestBox()
+        installTokenEndpoint(
+            status: 200,
+            body: #"{"access_token":"at","refresh_token":"rt","expires_in":900}"#,
+            capture: box
+        )
+        defer { TestURLProtocol.uninstall() }
+
+        _ = try await makeExchanger().exchange(
+            code: "test-code",
+            codeVerifier: "test-verifier",
+            config: .comfyIOSRouter
+        )
+
+        let fields = formFields(box.body)
+        #expect(fields["grant_type"] == "authorization_code")
+        #expect(fields["client_id"] == "comfy-ios")
+        #expect(fields["resource"] == "https://cloud.comfy.org/router")
+    }
+
+    @Test("refresh sends the Router config's resource")
+    func refreshSendsRouterResource() async throws {
+        let box = CapturedRequestBox()
+        installTokenEndpoint(
+            status: 200,
+            body: #"{"access_token":"at","refresh_token":"rt","expires_in":900}"#,
+            capture: box
+        )
+        defer { TestURLProtocol.uninstall() }
+
+        let executor = OAuthTokenRefreshExecutor(session: TestURLProtocol.makeStubSession())
+        _ = try await executor.refresh(using: "old-refresh", config: .comfyIOSRouter)
+
+        let fields = formFields(box.body)
+        #expect(fields["grant_type"] == "refresh_token")
+        #expect(fields["client_id"] == "comfy-ios")
+        #expect(fields["resource"] == "https://cloud.comfy.org/router")
     }
 
     @Test("exchange success decodes to OAuthTokenResponse")

@@ -44,11 +44,6 @@ struct OAuthConfigurationTests {
         #expect(OAuthConfiguration.tokenEndpointAuthMethod == "none")
     }
 
-    @Test("RFC 8707 resource parameter is https://cloud.comfy.org/api")
-    func resourceParameterMatchesContract() {
-        #expect(OAuthConfiguration.resourceParameter == "https://cloud.comfy.org/api")
-    }
-
-    // The per-app client id / redirect URI / redirect scheme / scopes moved to the public
+    // The per-app client id / redirect URI / redirect scheme / scopes / resource moved to the public
     // OAuthClientConfig; their contract assertions now live in OAuthClientConfigTests.
 }
