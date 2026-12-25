@@ -99,6 +99,8 @@ internal enum RouterRealtimePlan {
     /// whitespace, a fragment, a control character or anything non-ASCII is refused by absence.
     /// Dot segments are refused percent-encoded too, as is an encoded separator, because a
     /// server or proxy that decodes before it routes would see the traversal this check did not.
+    /// For the same reason an encoded `%` is refused, since a second decode could reveal either,
+    /// and a segment is compared without its `;` parameters, which some servers strip.
     private static func isRouterPath(_ value: String) -> Bool {
         guard value.hasPrefix("/"), value.unicodeScalars.allSatisfy(pathCharacters.contains) else {
             return false
@@ -112,8 +114,11 @@ internal enum RouterRealtimePlan {
         guard !path.contains("//") else { return false }
         return path.split(separator: "/").allSatisfy { segment in
             guard let decoded = String(segment).removingPercentEncoding else { return false }
-            return decoded != "." && decoded != ".."
-                && !decoded.unicodeScalars.contains { $0 == "/" || $0 == "\\" || $0.value < 0x20 || $0.value == 0x7F }
+            let name = decoded.prefix { $0 != ";" }
+            return name != "." && name != ".."
+                && !decoded.unicodeScalars.contains {
+                    $0 == "/" || $0 == "\\" || $0 == "%" || $0.value < 0x20 || $0.value == 0x7F
+                }
         }
     }
 
@@ -213,31 +218,21 @@ internal enum RouterRealtimePlan {
         return request
     }
 
-    /// `connectURL` on the Router host, with `https` as `wss` and `http` as `ws`.
+    /// `connectURL` on the Router host, over `wss`.
     ///
-    /// Any userinfo on the base is dropped: it is a credential, and this URL is one a caller may
-    /// log. A query or fragment on the base is refused, as it is for every other Router route.
+    /// The base goes through ``RouterTransport/routeURL(baseURL:template:path:requestId:query:)``,
+    /// so a base refused for every other Router route — not `https`, or carrying userinfo, a query
+    /// or a fragment — is refused here by the same check.
     private static func upgradeURL(baseURL: URL, connectURL: String) throws -> URL {
         guard isRouterPath(connectURL) else {
             throw malformed("realtime connect_url is not a path on the Router host")
         }
-        guard let base = URLComponents(url: baseURL, resolvingAgainstBaseURL: true),
-              let scheme = ["https": "wss", "http": "ws"][base.scheme?.lowercased() ?? ""],
-              let host = base.percentEncodedHost, !host.isEmpty,
-              base.query == nil,
-              base.fragment == nil else {
+        let parts = connectURL.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
+        let route = try RouterTransport.routeURL(baseURL: baseURL, template: String(parts[0]))
+        guard var components = URLComponents(url: route, resolvingAgainstBaseURL: true) else {
             throw RouterTransport.invalidBaseURL()
         }
-
-        let parts = connectURL.split(separator: "?", maxSplits: 1, omittingEmptySubsequences: false)
-        var basePath = base.percentEncodedPath
-        while basePath.hasSuffix("/") { basePath.removeLast() }
-
-        var components = URLComponents()
-        components.scheme = scheme
-        components.percentEncodedHost = host
-        components.port = base.port
-        components.percentEncodedPath = basePath + parts[0]
+        components.scheme = "wss"
         if parts.count == 2 { components.percentEncodedQuery = String(parts[1]) }
 
         guard let url = components.url else { throw RouterTransport.invalidBaseURL() }
@@ -280,6 +275,8 @@ extension RouterTransport {
             protocols: protocols
         )
         if idToken == nil { try await transport.applyAuth(to: &request) }
+        // An OAuth refresh runs in its own task, so it can finish normally after a cancellation.
+        guard !Task.isCancelled else { throw ComfyError.cancelled }
         return (connection, request)
     }
 }

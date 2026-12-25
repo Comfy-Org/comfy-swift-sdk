@@ -128,6 +128,7 @@ struct RouterRealtimePlanTests {
         "@evil.test/x", ":443@evil.test/", "/https://evil.test/x", #"/\evil.test"#, #"\\evil.test"#,
         "/..", "/v2/../admin", "/v2/./x", "/v2/%2e%2E/admin", "/v2/%2e/x", "/v2/..%2fadmin", "/v2/%5c..",
         "/v2/x#frag", "/v2/a b", " /v2/x", "/v2/x\n", "/v2/x\r\nX-Evil: 1", "/v2/\u{0}", "/v2/%00",
+        "/v2/%252e%252e/admin", "/v2/%252f", "/v2/..;/admin", "/v2/..;a=b/admin", "/v2/%2e%2e%3b/x", "/v2/.;/x",
         "/v2/%", "/v2/%zz", "/v2/x?a=%", "/v2/%ff", "/v2/é", "/v2/x?a#b", "/v2/<x>",
     ])
     func connect_url_attack_shapes(value: String) throws {
@@ -168,8 +169,14 @@ struct RouterRealtimePlanTests {
     @Test func auth_list_decides_per_credential() throws {
         func reason(_ auth: [String], _ credential: RouterRealtimePlan.Credential) throws -> String? {
             let read = try connection(["auth": auth])
-            do { _ = try plan(read, credential) } catch { return rejection(error) }
-            return nil
+            do {
+                _ = try plan(read, credential)
+                return nil
+            } catch {
+                // Anything but a refusal is rethrown, so it cannot read as a plan that succeeded.
+                guard let reason = rejection(error) else { throw error }
+                return reason
+            }
         }
         let refused = "realtime_unsupported_auth"
         #expect(try reason(["x-api-key"], .apiKey) == nil)
@@ -185,9 +192,8 @@ struct RouterRealtimePlanTests {
     @Test(arguments: [
         ("https://api.comfy.org", "wss://api.comfy.org/v2/rt"),
         ("https://api.comfy.org/", "wss://api.comfy.org/v2/rt"),
-        ("http://localhost:8080", "ws://localhost:8080/v2/rt"),
+        ("https://localhost:8080", "wss://localhost:8080/v2/rt"),
         ("HTTPS://api.comfy.org/a%20b/c//", "wss://api.comfy.org/a%20b/c/v2/rt"),
-        ("https://user:pass@api.comfy.org/p", "wss://api.comfy.org/p/v2/rt"),
         ("https://[::1]:9/", "wss://[::1]:9/v2/rt"),
     ])
     func url_composition(base: String, expected: String) throws {
@@ -199,12 +205,15 @@ struct RouterRealtimePlanTests {
     }
 
     @Test func connect_url_is_used_as_given() throws {
-        let path = "/v2/a%20b/c:d/x?y=%2F..&z=1"
+        let path = "/v2/a%20b/c:d/..e/f;v=1/x?y=%2F..&z=1"
         #expect(try plan(try connection(["connect_url": path])).url?.absoluteString
             == "wss://api.comfy.org" + path)
     }
 
-    @Test(arguments: ["ftp://api.comfy.org", "https://api.comfy.org?x=1", "https://api.comfy.org#x", "/relative"])
+    @Test(arguments: [
+        "ftp://api.comfy.org", "http://localhost:8080", "https://api.comfy.org?x=1", "https://api.comfy.org#x",
+        "/relative", "https://user:pass@api.comfy.org/p", "https://api.comfy.org@evil.test",
+    ])
     func unusable_base(base: String) throws {
         let url = try #require(URL(string: base))
         let read = try connection()
@@ -318,6 +327,26 @@ struct RouterRealtimeUpgradeTests {
             "Authorization": "Bearer \(oauthToken)", "Sec-WebSocket-Protocol": "comfy-realtime.v1",
         ])
         expectNoSecrets(in: request.url)
+    }
+
+    @Test func cancellation_while_applying_the_credential_is_not_a_plan() async throws {
+        let log = try install(entry: ["realtime": block()])
+        defer { TestURLProtocol.uninstall() }
+
+        // Cancels the calling task once the catalog read is done, then still returns a token.
+        let credential = ComfyCredential.oauth(tokenProvider: {
+            if !log.requests.isEmpty { withUnsafeCurrentTask { $0?.cancel() } }
+            return oauthToken
+        })
+        let error = await Task {
+            await #expect(throws: ComfyError.self) { _ = try await upgrade(credential) }
+        }.value
+
+        guard case .cancelled? = error else {
+            Issue.record("expected .cancelled")
+            return
+        }
+        #expect(log.requests.count == 1)
     }
 
     @Test func id_token_mode_sends_no_credential_header() async throws {
