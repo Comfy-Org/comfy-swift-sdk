@@ -304,7 +304,7 @@ print("Image URL:", result.output["images"][0]["url"].stringValue ?? "")
 
 **One key per call, and what a replay means.** Every run is sent under an `Idempotency-Key` — a fresh lowercase UUID unless you pass `idempotencyKey:`. The guarantee is a *billing* one: **a key is charged at most once.** Re-running under the same key is answered from that key's 24-hour record (`result.replayed == true`, not billed again) or, while the original generation is still in flight, collects that generation rather than starting a second one. Keys are scoped to the **workspace** your credential carries rather than to you, so a key you supply must be unique across that whole workspace — a colleague reusing the same string is answered from your record, or refused `409` if their request differs.
 
-The SDK re-sends under the same key by itself for the two answers the contract says a re-send collects, each only when the response carried a `Retry-After` and what is left of your `timeout` covers both that wait and a short budget for the re-send to answer in: a `409 concurrency_limit_exceeded` and a `504 deadline_exceeded`. When the wait would fit but leave too little behind it, the `RouterError` already in hand is thrown instead — it names the request id and the key, so you know the generation is still collectable, which a bare client-side timeout would not tell you. Those are the only two responses the contract declares `Retry-After` on — a `429` carries none, so it is terminal in practice, and the SDK honours one only if some intermediary adds it. It never re-sends after a transport failure or a client-side timeout — that outcome is unknown, and re-sending blind is your call to make, not the SDK's.
+The SDK re-sends under the same key by itself for the two answers the contract says a re-send collects, each only when the response carried a `Retry-After` and what is left of your `timeout` covers both that wait and a short budget for the re-send to answer in: a `409 concurrency_limit_exceeded` and a `504 deadline_exceeded`. When the wait would fit but leave too little behind it, the `RouterError` already in hand is thrown instead — it names the request id and the key, so you know the generation is still collectable, which a bare client-side timeout would not tell you. A `429` that carries a `Retry-After`, as Router sends on `rate_limited`, is waited out and re-sent under the same budget rule; a `429` without one is thrown straight away. It never re-sends after a transport failure or a client-side timeout — that outcome is unknown, and re-sending blind is your call to make, not the SDK's.
 
 **The 660-second default.** `RouterModels.defaultTimeout` is 660 s, deliberately a minute *above* Router's own 10-minute server deadline. A shorter client bound would give up first, turning the `504 deadline_exceeded` the server was about to send — which the collect loop handles — into a client-side timeout whose outcome nobody knows. The value is set on the request, not the session: `URLSession`'s 60-second idle default would otherwise cut a silent hold long before the model answered. It is spent from once, as a deadline — a re-send after a collect wait or a credential refresh inherits what is left of the budget rather than restarting it — and that deadline is measured on a **monotonic clock**, so an NTP correction mid-run neither extends your bound nor aborts a healthy generation. `timeout` must be between 1 second and 24 hours; a sub-second budget is refused outright rather than spent on one request too short to answer in.
 
@@ -432,6 +432,29 @@ A budget that ran out while the *polls themselves* were failing is the one case 
 
 The Router contract is vendored at [`spec/router-openapi.yaml`](spec/router-openapi.yaml) and pinned by `Scripts/contract/check_router_contract.py`, separately from the ComfyUI contract the workflow surface uses.
 
+## Rate limits
+
+The workflow surface and Comfy Router report a rate limit as different errors: `ComfyError.rateLimited(retryAfter:)` and `ComfyError.router` with `errorType == .rateLimited`. `ComfyError.rateLimit` reads both as one `RateLimited` value, so a single `catch` handles either:
+
+```swift
+do {
+    let job = try await client.submit(request)
+    let result = try await client.models.run("bfl/flux-2-pro", input: ["prompt": "a cat"])
+} catch let error as ComfyError {
+    guard let limit = error.rateLimit else { throw error }
+    if let delay = limit.retryAfter {
+        print("rate limited, retry in \(delay)s")
+    } else {
+        print("rate limited, no delay advised")   // choose your own backoff
+    }
+    print("request id:", limit.requestId ?? "none")   // Router only
+}
+```
+
+`retryAfter` is a whole number of seconds from 1 to 604,800 (seven days), or `nil` when the server sent no usable delta-seconds `Retry-After`. It is never defaulted to `0`, so do not read `nil` as "retry now". Router sends `Retry-After` when you have spent your own request allowance, but when a model provider throttled the call it sends one only if the provider did, so handle `nil` there too. Router calls already wait out a `Retry-After` and re-send when it fits what is left of `timeout`, so a Router rate limit that carries one usually reaches you because the wait did not fit. `requestId` is always `nil` for the workflow surface.
+
+Router's other `429` answers, `.concurrencyLimitExceeded` and `.queueBacklogFull`, are not rate limits and `rateLimit` is `nil` for them: they clear when your own calls finish. Branch on `RouterError.errorType` to handle those.
+
 ## Status
 
 **Pre-1.0.** The SDK is battle-tested by the Comfy Go iOS app, builds clean, and ships with a full test
@@ -474,7 +497,8 @@ A Swift package cannot read its own version at runtime, so the version the SDK r
 that has to be bumped by hand:
 
 1. In a PR, set `ComfySDKInfo.version` in `Sources/ComfySwiftSDK/Internal/ComfySDKInfo.swift` and the
-   `from:` version under [Install](#install) to the new release, and merge it.
+   `from:` version under [Install](#install) to the new release, move the `[Unreleased]` entries in
+   [`CHANGELOG.md`](CHANGELOG.md) under a heading for that version, and merge it.
 2. On the merged commit, run `Scripts/release/check_sdk_version.sh <version>`. It must pass before you
    tag: consumers can resolve a tag as soon as it is pushed.
 3. Tag that commit `<version>` (no `v` prefix), push the tag, and publish the GitHub release.
