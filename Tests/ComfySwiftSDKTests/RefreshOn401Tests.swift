@@ -260,6 +260,7 @@ struct RefreshOn401Tests {
         expiryOffset: TimeInterval
     ) async throws {
         let bodies = EventLog()
+        let runAuths = EventLog()
         TestURLProtocol.install { request in
             if request.url?.path == "/oauth/token" {
                 bodies.record(String(decoding: OAuthExchangeTests.bodyData(of: request), as: UTF8.self))
@@ -268,6 +269,7 @@ struct RefreshOn401Tests {
             // The Router surface, where a Router token is accepted; Cloud would refuse it.
             #expect(request.url?.host == RouterModels.defaultBaseURL.host)
             let auth = request.value(forHTTPHeaderField: "Authorization")
+            runAuths.record(auth ?? "<none>")
             return auth == "Bearer \(Self.freshToken)" ? Self.ok(request) : Self.unauthorized(request)
         }
         defer { TestURLProtocol.uninstall() }
@@ -287,6 +289,10 @@ struct RefreshOn401Tests {
         var form = URLComponents()
         form.percentEncodedQuery = bodies.events.first
         #expect(form.queryItems?.first { $0.name == "resource" }?.value == resource)
+        // Inside the 60-second margin the refresh runs before the only run request. Outside it, the
+        // stale token goes out first and the 401 triggers the refresh.
+        let fresh = "Bearer \(Self.freshToken)"
+        #expect(runAuths.events == (expiryOffset < 60 ? [fresh] : ["Bearer \(Self.staleToken)", fresh]))
     }
 
     @Test("Cloud refusing a Router token is a distinct error, with no refresh", arguments: [401, 403])

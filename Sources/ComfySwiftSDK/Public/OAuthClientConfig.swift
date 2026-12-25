@@ -126,7 +126,9 @@ public struct OAuthClientConfig: Sendable {
     /// - Important: Sessions already issued under ``comfyIOS`` keep the Comfy Cloud resource until
     ///   the user signs in again. Passing this config to
     ///   ``ComfyAuth/restoreClient(store:config:clientIdentity:)`` does not add Router scopes to
-    ///   them, so sign the user in again when switching an app to this config.
+    ///   them, so sign the user in again when switching an app to this config. Give the new session
+    ///   its own ``ComfyTokenStore``: if both share one, a refresh still in flight on a Comfy Cloud
+    ///   client can overwrite the Router tokens.
     public static let comfyIOSRouter = OAuthClientConfig(
         clientId: comfyIOS.clientId,
         redirectScheme: comfyIOS.redirectScheme,

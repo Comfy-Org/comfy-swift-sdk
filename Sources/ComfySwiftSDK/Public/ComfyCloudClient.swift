@@ -294,6 +294,11 @@ public final class ComfyCloudClient: Sendable {
             URLQueryItem(name: "resource", value: config.resource),
             URLQueryItem(name: "redirect_uri", value: config.redirectURI),
         ]
+        // The query is form-encoded (RFC 6749 §4.1.1), where a literal `+` means a space, but
+        // `queryItems` leaves `+` as is. Escape it so the server reads the same values here as on
+        // the token exchange.
+        components.percentEncodedQuery = components.percentEncodedQuery?
+            .replacingOccurrences(of: "+", with: "%2B")
         guard let url = components.url else {
             fatalError("OAuthConfiguration produced an invalid authorize URL")
         }

@@ -106,6 +106,24 @@ struct OAuthClientConfigTests {
         #expect(params["resource"] == "https://cloud.comfy.org/api")
     }
 
+    @Test("the authorize URL escapes a literal + and does not double-encode existing escapes")
+    func authorizeURLEscapesPlus() throws {
+        let custom = OAuthClientConfig(
+            clientId: "acme-app",
+            redirectScheme: "com.acme.app",
+            redirectURI: "com.acme.app://oauth-callback",
+            scopes: ["acme:read+write", "acme:list"],
+            resource: "https://acme.example/api+a%20b"
+        )
+        let url = ComfyCloudClient.buildAuthorizationRequest(config: custom).authorizationURL
+        let query = try #require(URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedQuery)
+        #expect(!query.contains("+"))
+        #expect(query.contains("api%2Ba%2520b"))
+        let params = queryItems(of: url)
+        #expect(params["resource"] == "https://acme.example/api+a%20b")
+        #expect(params["scope"] == "acme:read+write acme:list")
+    }
+
     @Test("default buildAuthorizationRequest() still uses the comfyIOS config")
     func defaultConfigStillComfyIOS() {
         let params = queryItems(of: ComfyCloudClient.buildAuthorizationRequest().authorizationURL)
