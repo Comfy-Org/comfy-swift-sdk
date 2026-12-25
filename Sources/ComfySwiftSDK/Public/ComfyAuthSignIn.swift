@@ -28,7 +28,8 @@ extension ComfyAuth {
     ///   - clientIdentity: The app embedding the SDK, sent in the `X-Comfy-Client` header on the
     ///     token exchange and by the returned client. See ``ComfyClientIdentity``.
     ///   - usageSource: The product surface the returned client's calls come from, sent in the
-    ///     `Comfy-Usage-Source` header. See
+    ///     `Comfy-Usage-Source` header. Not sent on the token exchange itself, which happens before
+    ///     that client exists. See
     ///     ``ComfyCloudClient/init(credential:config:routerBaseURL:projectId:clientIdentity:usageSource:)``.
     /// - Returns: A refreshable ``ComfyCloudClient`` authenticated with the freshly minted tokens.
     /// - Throws: ``ComfyError/authCancelled`` if the user dismisses the web session or the callback

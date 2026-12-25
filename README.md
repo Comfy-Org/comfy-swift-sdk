@@ -235,8 +235,10 @@ let client = ComfyCloudClient(apiKey: "your-api-key", usageSource: "comfy-ios")
 
 The client initializers, `ComfyAuth.signIn` and `ComfyAuth.restoreClient` accept it. The header goes
 out on every request the client makes, on both the Comfy Router and workflow surfaces, and is absent
-unless you set it. The value must be 1 to 64 bytes of printable ASCII with no spaces; anything else is
-ignored, and no header is sent. Name the surface, never the user.
+unless you set it. The one-time code exchange during sign-in happens before the client exists, so it
+does not carry the header. The value must be 1 to 64 bytes of printable ASCII with no spaces; anything
+else is ignored, no header is sent, and the SDK logs that it was ignored, without the value. Name the
+surface, never the user.
 
 ## Projects
 

@@ -115,4 +115,31 @@ struct UsageSourceHeaderTests {
         #expect(ComfySDKInfo.usageSourceHeaderValue(value) == nil)
         #expect(Self.header(ComfyCloudClient(apiKey: "k", usageSource: value)) == nil)
     }
+
+    @Test("an ignored value is logged once, without the value")
+    func ignoredValueIsLogged() {
+        #expect(Self.logged { _ = ComfyCloudClient(apiKey: "k", usageSource: "SENTINEL surface") } == [
+            "configuration: usageSource ignored: must be 1 to 64 bytes of printable ASCII with no spaces",
+        ])
+    }
+
+    @Test("an unset or valid value logs nothing", arguments: [nil, "comfy-ios"])
+    func sendableValueIsNotLogged(usageSource: String?) {
+        #expect(Self.logged { _ = ComfyCloudClient(apiKey: "k", usageSource: usageSource) }.isEmpty)
+    }
+
+    private final class LineLog: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lines: [String] = []
+        func record(_ line: String) { lock.lock(); lines.append(line); lock.unlock() }
+        var all: [String] { lock.lock(); defer { lock.unlock() }; return lines }
+    }
+
+    private static func logged(during body: () -> Void) -> [String] {
+        let log = LineLog()
+        SDKLog.overrideSink { category, message in log.record("\(category): \(message)") }
+        defer { SDKLog.resetSink() }
+        body()
+        return log.all
+    }
 }

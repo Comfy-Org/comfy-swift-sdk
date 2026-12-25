@@ -72,7 +72,8 @@ public final class ComfyCloudClient: Sendable {
     ///   - usageSource: The product surface the client's calls come from, e.g. `comfy-ios`, sent
     ///     verbatim in the `Comfy-Usage-Source` header on every request, including the Router
     ///     surface. `nil` (the default) sends no such header. The value must be 1 to 64 bytes of
-    ///     printable ASCII with no spaces; anything else is ignored, and the header is not sent.
+    ///     printable ASCII with no spaces; anything else is ignored and logged without its value,
+    ///     and the header is not sent.
     ///     Name the surface, never the user.
     public convenience init(
         credential: ComfyCredential,
@@ -332,7 +333,8 @@ public final class ComfyCloudClient: Sendable {
     ///     ``OAuthAuthorizationRequest/config`` to keep them in lockstep. Defaults to
     ///     ``OAuthClientConfig/comfyIOS``.
     ///   - clientIdentity: The app embedding the SDK, sent in the `X-Comfy-Client` header. Pass the
-    ///     same value the client is built with. See ``ComfyClientIdentity``.
+    ///     same value the client is built with. See ``ComfyClientIdentity``. The exchange never sends
+    ///     `Comfy-Usage-Source`: that header attributes a client's calls, and no client exists yet.
     /// - Returns: An ``OAuthTokenResponse`` with the access and refresh tokens.
     /// - Throws: ``ComfyError`` on network failure, or
     ///   ``ComfyError/authCodeRejected(code:detail:)`` when the token endpoint refuses the

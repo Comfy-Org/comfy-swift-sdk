@@ -40,8 +40,10 @@ enum ComfySDKInfo {
         let configuration = URLSessionConfiguration.default
         var headers = configuration.httpAdditionalHeaders ?? [:]
         headers[clientHeaderName] = clientHeaderValue(identity: identity)
-        if let usageSource = usageSourceHeaderValue(usageSource) {
-            headers[usageSourceHeaderName] = usageSource
+        if let value = usageSourceHeaderValue(usageSource) {
+            headers[usageSourceHeaderName] = value
+        } else if usageSource != nil {
+            SDKLog.usageSourceIgnored()
         }
         configuration.httpAdditionalHeaders = headers
         return configuration
