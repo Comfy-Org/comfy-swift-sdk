@@ -12,8 +12,8 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
 - `client.models.run(respondAsync: true)`: lets Router hand a long run to its queue instead of
   holding the connection (`Prefer: respond-async`). The SDK polls for the output and returns the
   same `RouterRunResult`, whose new `handedOff` says it did. `timeout:` still bounds the whole call;
-  if it elapses after the handoff, the error wraps a `RouterRequestDetached` carrying the handle, and
-  nothing is cancelled. Off by default, when no `Prefer` header is sent.
+  if it elapses after the handoff, or the finished output cannot be downloaded, the error wraps a
+  `RouterRequestDetached` carrying the handle, and nothing is cancelled. Off by default, when no `Prefer` header is sent.
 - `RouterRequestHandle.estimate`, `RouterCostEstimate` and `RouterCostEstimateSource`: the
   list-price cost quote Router sends with a fresh queued submit. `nil` means no quote is
   available, never "free".
@@ -31,8 +31,13 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
 
 ### Changed
 
-- `client.models.run` follows a `202` that replays an earlier handoff under the same
-  `Idempotency-Key`, even without `respondAsync:`, instead of throwing. Any other `202` still throws.
+- `client.models.run` follows a `202` queue handoff even without `respondAsync:`, instead of throwing:
+  one that replays an earlier handoff under the same `Idempotency-Key`, or that carries
+  `Preference-Applied: respond-async`. Such a call can overrun `timeout:` to read the queue once and
+  download a finished output, and if time runs out it throws a `RouterRequestDetached` (inside
+  `ComfyError.unknown`) rather than `ComfyError.timeout`. Any other `202` still throws.
+- `RouterRunResult.replayed` is `true` only when `Idempotent-Replayed` says `true`, not whenever the
+  header is present.
 - `RouterRequestStatus` has a log-safe `description` that reports whether `upstreamDetail` is
   present without printing it.
 

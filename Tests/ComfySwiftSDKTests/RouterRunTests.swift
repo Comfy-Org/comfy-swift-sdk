@@ -2051,11 +2051,12 @@ struct RouterRunTests {
     """
 
     /// Answers each route from its own script, repeating the last entry. A `nil` result stub
-    /// times out in transit instead of answering.
+    /// fails in transit with `resultFailure` instead of answering.
     private func installHandoffStub(
         run: [Stub],
         status: [Stub] = [Stub(200, body: #"{"request_id":"queue-1","status":"COMPLETED"}"#)],
         result: Stub? = Stub(200, headers: ["X-Comfy-Request-Id": "fetch-req"], body: imageOutput),
+        resultFailure: URLError.Code = .timedOut,
         log: RequestLog
     ) {
         TestURLProtocol.install { request in
@@ -2069,7 +2070,7 @@ struct RouterRunTests {
             } else if let result {
                 stub = result
             } else {
-                throw URLError(.timedOut)
+                throw URLError(resultFailure)
             }
             let response = HTTPURLResponse(
                 url: request.url!, statusCode: stub.status, httpVersion: "HTTP/1.1",
@@ -2214,7 +2215,9 @@ struct RouterRunTests {
         (preferenceApplied, #"{"request_id":7}"#),
         (preferenceApplied, #"{"request_id":".."}"#),
         (preferenceApplied, #"{"request_id":"a/../../b"}"#),
-        (["Idempotent-Replayed": "true"], "{}")
+        (["Idempotent-Replayed": "true"], "{}"),
+        (["Idempotent-Replayed": "false"], handoffBody),
+        (["Idempotent-Replayed": ""], handoffBody)
     ] as [([String: String], String)])
     func an_unfollowable_202_is_an_error(headers: [String: String], body: String) async throws {
         let log = RequestLog()
@@ -2336,6 +2339,49 @@ struct RouterRunTests {
         // The floor, not the 5 s the caller gave the call.
         let fetch = try #require(log.entries.last { $0.url?.path == Self.resultPath })
         #expect(fetch.timeoutInterval > 50)
+        Self.expectSubmittedOnce(log)
+    }
+
+    @Test("a result download that drops or is answered 5xx after a handoff throws the handle", arguments: [
+        URLError.Code.networkConnectionLost, .notConnectedToInternet, nil
+    ])
+    func a_transient_result_fetch_failure_carries_the_handle(failure: URLError.Code?) async throws {
+        let log = RequestLog()
+        installHandoffStub(
+            run: [Stub(202, headers: Self.preferenceApplied, body: Self.handoffBody)],
+            result: failure == nil ? Stub(500, body: "{}") : nil,
+            resultFailure: failure ?? .timedOut,
+            log: log
+        )
+        defer { TestURLProtocol.uninstall() }
+
+        let thrown = await capture {
+            try await makeModels().run(Self.modelId, input: ["prompt": "a cat"], respondAsync: true, timeout: 5)
+        }
+
+        #expect(Self.detachedHandle(from: thrown)?.requestId == "queue-1", "got \(String(describing: thrown))")
+        Self.expectSubmittedOnce(log)
+    }
+
+    @Test("a result that is permanently gone is thrown typed, not as a handle to try again")
+    func an_expired_result_is_thrown_typed() async throws {
+        let log = RequestLog()
+        installHandoffStub(
+            run: [Stub(202, headers: Self.preferenceApplied, body: Self.handoffBody)],
+            result: Stub(410, headers: ["X-Comfy-Error-Type": "result_expired"], body: "{}"),
+            log: log
+        )
+        defer { TestURLProtocol.uninstall() }
+
+        let thrown = await capture {
+            try await makeModels().run(
+                Self.modelId, input: ["prompt": "a cat"], respondAsync: true, idempotencyKey: "key-1", timeout: 5
+            )
+        }
+
+        let routerError = try #require(thrown.flatMap(Self.routerError(from:)))
+        #expect(routerError.errorType == .resultExpired)
+        #expect(routerError.idempotencyKey == "key-1")
         Self.expectSubmittedOnce(log)
     }
 

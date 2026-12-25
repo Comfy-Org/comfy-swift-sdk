@@ -370,13 +370,12 @@ enum RouterErrorMapping {
     /// would start.
     ///
     /// - Returns: The capped `X-Comfy-Request-Id` (`nil` when absent or blank) and whether
-    ///   `Idempotent-Replayed` was present at all — Router sends it only when the answer came
-    ///   from the key's record, so presence *is* the value.
+    ///   `Idempotent-Replayed` said `true`, parsed as the failure path parses it.
     static func successMetadata(headers: [String: String]) -> (requestId: String?, replayed: Bool) {
         let normalizedHeaders = normalize(headers)
         return (
             requestId: requestId(from: normalizedHeaders),
-            replayed: normalizedHeaders[replayedHeader] != nil
+            replayed: isTrue(replayedHeader, in: normalizedHeaders)
         )
     }
 

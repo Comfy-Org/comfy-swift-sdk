@@ -329,7 +329,7 @@ do {
     )
     print("Image URL:", result.output["images"][0]["url"].stringValue ?? "")
 } catch ComfyError.unknown(let underlying as RouterRequestDetached) {
-    // Time ran out after the handoff. The run is still going: collect it later.
+    // Time ran out after the handoff, or the finished output failed to download. Collect it later.
     myDatabase.save(model: underlying.handle.model, requestId: underlying.handle.requestId)
 }
 ```

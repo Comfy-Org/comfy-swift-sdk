@@ -169,9 +169,10 @@ extension RouterTransport {
                     ContinuousClock.now.advanced(by: .seconds(Self.resultFetchMinimumBudget))
                 )
             )
-        } catch ComfyError.timeout {
-            throw detached()
         } catch {
+            // The run is finished and billed, and asking again may well answer, so a dropped
+            // download hands over the handle just as an exhausted poll does.
+            guard Self.transientPollFailure(error) == nil else { throw detached() }
             throw Self.stamping(idempotencyKey, on: error)
         }
 

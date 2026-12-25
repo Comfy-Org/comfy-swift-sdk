@@ -295,7 +295,9 @@ public struct RouterModels: Sendable {
     ///     characters with no spaces — the shape a UUID already has — and is rejected before
     ///     anything is sent otherwise.
     ///   - timeout: Bound on the whole call, including any collect waits, any re-send after a
-    ///     credential refresh, and any polling of a run Router queued: an attempt is given what is *left* of it, not a fresh copy.
+    ///     credential refresh, and any polling of a run Router queued: an attempt is given what
+    ///     is *left* of it, not a fresh copy. Once Router has queued the run, the call can overrun
+    ///     it and reports it differently: see *Letting Router queue a long run* above.
     ///     Measured on a monotonic clock, so a system clock adjustment mid-run neither extends
     ///     nor truncates it. It is a hard stop rather than an idle timeout — when it elapses
     ///     the in-flight request is cancelled and ``ComfyError/timeout`` is thrown, even if the
@@ -322,7 +324,8 @@ public struct RouterModels: Sendable {
     ///     `https` URL with a host, no userinfo, and no query or fragment — all thrown before
     ///     any request is sent.
     ///   - ``ComfyError/unknown(underlying:)`` when `input` is not JSON-serialisable, or wrapping
-    ///     a ``RouterRequestDetached`` when `timeout` elapsed after Router queued the run.
+    ///     a ``RouterRequestDetached`` when, after Router queued the run, `timeout` elapsed or
+    ///     the finished output could not be downloaded (a dropped connection or a `5xx`).
     ///   - ``ComfyError/authInvalid`` / ``ComfyError/authExpired`` when the credential is
     ///     refused (an OAuth client refreshes once and retries under the same key first).
     ///   - ``ComfyError/offline``, ``ComfyError/timeout``, ``ComfyError/network(underlying:)``
