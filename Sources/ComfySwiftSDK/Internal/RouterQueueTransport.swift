@@ -313,7 +313,7 @@ extension RouterTransport {
                 idempotencyKey: nil,
                 deadline: deadline,
                 attempts: attempts,
-                allowsResultReadBackoff: true,
+                allowsReadBackoff: true,
                 isSuccess: { $0 == 200 }
             )
         }
@@ -939,14 +939,14 @@ extension RouterTransport {
         let headers: [String: String]
     }
 
-    /// The wrapper every queue route call runs inside: one wall-clock stop, one 401 refresh,
-    /// one per-call send budget.
+    /// The wrapper every queue route and discovery call runs inside: one wall-clock stop, one
+    /// 401 refresh, one per-call send budget.
     ///
     /// The same three-layer arrangement ``run(path:body:idempotencyKey:timeout:)`` uses, and in
     /// the same order — the deadline OUTSIDE `withAuthRetry`, so a 401 refresh spends the
     /// caller's budget rather than renewing it, and the attempt counter outside the operation,
     /// so the refresh's re-entry cannot restart the send budget from zero.
-    private func execute<T: Sendable>(
+    internal func execute<T: Sendable>(
         deadline: ContinuousClock.Instant,
         _ operation: @escaping @Sendable (AttemptCounter) async throws -> T
     ) async throws -> T {
@@ -958,8 +958,8 @@ extension RouterTransport {
         }
     }
 
-    /// Sends one queue-route request, re-sending under the same key while the contract says a
-    /// re-send collects rather than re-charges.
+    /// Sends one queue-route or discovery request, re-sending under the same key while the
+    /// contract says a re-send collects rather than re-charges.
     ///
     /// Mirrors `collect`'s loop — the cancellation checks, the deadline guards, the attempt cap,
     /// the post-`applyAuth` re-sample, the 401 credential branch, the collect fit check — and
@@ -969,15 +969,17 @@ extension RouterTransport {
     /// ``RouterRunResult``, where each queue route declares a different success status and a
     /// different body shape, so this one takes the test as a parameter and hands the raw
     /// response back.
-    private func perform(
+    internal func perform(
         url: URL,
         method: String,
         body: Data?,
         idempotencyKey: String?,
+        headers extraHeaders: [String: String] = [:],
+        bypassesCache: Bool = false,
         deadline: ContinuousClock.Instant,
         attempts: AttemptCounter,
         maximumAttempts: Int? = nil,
-        allowsResultReadBackoff: Bool = false,
+        allowsReadBackoff: Bool = false,
         acceptsResponse: (@Sendable (HTTPURLResponse, Data) -> Bool)? = nil,
         isSuccess: @Sendable (Int) -> Bool
     ) async throws -> RouteResponse {
@@ -997,6 +999,10 @@ extension RouterTransport {
 
             var request = URLRequest(url: url)
             request.httpMethod = method
+            if bypassesCache { request.cachePolicy = .reloadIgnoringLocalCacheData }
+            for (name, value) in extraHeaders {
+                request.setValue(value, forHTTPHeaderField: name)
+            }
             request.setValue("application/json", forHTTPHeaderField: "Accept")
             if let body {
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
@@ -1016,6 +1022,7 @@ extension RouterTransport {
 
             let data: Data
             let response: URLResponse
+            let session = bypassesCache ? uncachedSession : self.session
             do {
                 (data, response) = try await session.data(
                     for: request,
@@ -1053,7 +1060,7 @@ extension RouterTransport {
                   let delay = Self.collectDelay(
                       status: http.statusCode,
                       error: routerError,
-                      allowsResultReadBackoff: allowsResultReadBackoff
+                      allowsReadBackoff: allowsReadBackoff
                   ),
                   delay + Self.minimumAttemptBudget
                       <= Self.seconds(ContinuousClock.now.duration(to: deadline)) else {
@@ -1074,27 +1081,27 @@ extension RouterTransport {
         }
     }
 
-    /// The error for a queue response whose envelope this SDK cannot read.
+    /// The error for a queue or discovery response whose envelope this SDK cannot read.
     ///
     /// The submit `201` and the status `200` are Comfy-shaped envelopes with required fields —
     /// unlike the result body, which is the provider's own document and is passed through
     /// whatever it is. A missing `request_id` or `status` is a server that did not answer the
     /// contract, and inventing a value for it would hand the caller a handle addressing nothing
     /// or a status that silently reads as "still queued" forever.
-    private static func invalidResponse(route: String, detail: String) -> ComfyError {
+    internal static func invalidResponse(route: String, detail: String) -> ComfyError {
         SDKLog.routerInvalidResponse(route: route, detail: detail)
         return ComfyError.unknown(underlying: RouterInvalidResponseError(route: route, detail: detail))
     }
 }
 
-/// A Comfy Router queue response that is not the envelope the contract declares.
+/// A Comfy Router queue or discovery response that is not the envelope the contract declares.
 ///
 /// Surfaced through ``ComfyError/unknown(underlying:)``, as a distinct type rather than a bare
 /// string so a caller can tell a malformed envelope apart from the transport failures that
 /// share that case.
 internal struct RouterInvalidResponseError: LocalizedError, Equatable {
 
-    /// Which route answered — `"submit"` or `"status"`.
+    /// Which route answered — `"submit"`, `"status"`, `"catalog"` or `"schema"`.
     internal let route: String
 
     /// What was wrong with it, in SDK terms. Never response text: the body is

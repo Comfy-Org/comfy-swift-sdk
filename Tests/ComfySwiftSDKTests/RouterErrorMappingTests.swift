@@ -1082,10 +1082,12 @@ struct RouterErrorMappingTests {
 
     // MARK: - Route constants
 
-    /// The two constants the drift check pins to the spec. Asserted here too so
+    /// Constants the drift check pins to the spec. Asserted here too so
     /// a change to them fails `swift test`, not only the Python job.
     @Test func route_constants_match_the_vendored_spec() {
         #expect(RouterConstants.runPathTemplate == "/v2/models/{provider}/{model}")
+        #expect(RouterConstants.catalogPathTemplate == "/v2/models")
+        #expect(RouterConstants.schemaPathTemplate == "/v2/models/{provider}/{model}/openapi.json")
         #expect(RouterConstants.defaultBaseURL.absoluteString == "https://api.comfy.org")
     }
 

@@ -144,6 +144,11 @@ public struct RouterModels: Sendable {
     /// instead.
     public static let defaultRequestTimeout: TimeInterval = 60
 
+    /// The default wall-clock bound on one discovery request — a ``schema(_:etag:timeout:)``
+    /// read, or ONE page of a ``list(cursor:limit:timeout:)`` walk: **30 seconds**, as in the
+    /// Python and TypeScript SDKs.
+    public static let defaultDiscoveryTimeout: TimeInterval = 30
+
     /// The Router host the SDK posts to by default, `https://api.comfy.org`.
     ///
     /// Re-exported from the internal constant that
@@ -323,6 +328,68 @@ public struct RouterModels: Sendable {
             timeout: timeout
         )
     }
+
+    // MARK: - Discovery
+
+    /// The catalog of models Comfy Router currently serves.
+    ///
+    /// Iterate the result to walk the whole catalog, or call ``RouterModelList/page()`` on it for
+    /// one page and its paging facts. This call itself sends nothing.
+    ///
+    /// ```swift
+    /// for try await model in client.models.list() { print(model.id) }
+    ///
+    /// let page = try await client.models.list(limit: 50).page()
+    /// ```
+    ///
+    /// - Parameters:
+    ///   - cursor: Start from a page's ``RouterModelPage/nextCursor`` rather than the beginning.
+    ///     An empty or over-long one is refused as `.other("invalid_cursor")`, not read as the
+    ///     beginning.
+    ///   - limit: The page size to ask for, sent only when set. The server defaults to 20 and
+    ///     clamps anything above 100; ``RouterModelPage/limit`` is the size it served. This
+    ///     changes how many requests a walk takes, never which models it yields.
+    ///   - timeout: Bound on **each page request**, not on the whole walk. Defaults to
+    ///     ``defaultDiscoveryTimeout``; must be between 1 second and 24 hours.
+    /// - Returns: A ``RouterModelList``. Iterating it, or calling ``RouterModelList/page()``,
+    ///   throws ``ComfyError``: ``ComfyError/router(_:)`` for a Router refusal, the same
+    ///   credential and transport cases `run` throws, and ``ComfyError/unknown(underlying:)``
+    ///   when a page is not what the contract declares.
+    public func list(
+        cursor: String? = nil,
+        limit: Int? = nil,
+        timeout: TimeInterval = RouterModels.defaultDiscoveryTimeout
+    ) -> RouterModelList {
+        RouterModelList(transport: transport, cursor: cursor, limit: limit, timeout: timeout)
+    }
+
+    /// Reads one model's input and output schemas, as a standalone OpenAPI document.
+    ///
+    /// Pass the `ETag` stored from an earlier read as `etag:` to make this conditional. While the
+    /// document is unchanged the server sends no body, and the result has
+    /// ``RouterSchemaResult/isUnchanged`` set rather than being an error. The SDK keeps no cache;
+    /// storing the document and its tag is up to you.
+    ///
+    /// - Parameters:
+    ///   - model: The canonical `{provider}/{model}` model ID — same rules as `run`.
+    ///   - etag: A ``RouterSchemaResult/etag`` or ``RouterCatalogModel/schemaEtag``, quotes
+    ///     included. Pass it only if you still hold the document it names.
+    ///   - timeout: Bound on the whole read. Defaults to ``defaultDiscoveryTimeout``; must be
+    ///     between 1 second and 24 hours.
+    /// - Throws: ``ComfyError``. ``ComfyError/router(_:)`` for a Router refusal, with
+    ///   ``RouterErrorType/modelNotFound`` for a model Router does not serve;
+    ///   ``ComfyError/serverRejected(reason:)`` before anything is sent for a malformed model ID,
+    ///   an out-of-range `timeout`, or — as `.other("invalid_etag")` — an `etag` that is not
+    ///   exactly one quoted entity tag; and the same credential and transport cases `run` throws.
+    public func schema(
+        _ model: String,
+        etag: String? = nil,
+        timeout: TimeInterval = RouterModels.defaultDiscoveryTimeout
+    ) async throws -> RouterSchemaResult {
+        let path = try RouterTransport.parseModelId(model)
+        return try await transport.modelSchema(path: path, etag: etag, timeout: timeout)
+    }
+
     // MARK: - Queued delivery
 
     /// Submits a Comfy Router model run to the queue and returns immediately with a handle.
