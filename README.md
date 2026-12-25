@@ -172,6 +172,11 @@ let client = try await ComfyAuth.signIn(presenter: WebAuthPresenter(), store: my
 `ComfyAuth.signOut(store:)` clears it. Prefer a non-default `OAuthClientConfig`? Pass it as the
 `config:` argument and it is threaded through the exchange and every silent refresh.
 
+A token refresh can finish after the user has signed out or switched account. To keep it from writing
+over that change, implement `ComfyTokenStore.save(_:replacing:)` as a single step. The default loads
+and then saves, which leaves a short gap between the two. `KeychainTokenStore` has no such gap within
+one process.
+
 The default config, `.comfyIOS`, requests Comfy Cloud access. `.comfyIOSRouter` requests Comfy Router
 access (`comfy-router:models:read` and `comfy-router:models:invoke`) instead, and works only once the
 `comfy-ios` client is granted the Router resource on the server. A token covers one resource, so an

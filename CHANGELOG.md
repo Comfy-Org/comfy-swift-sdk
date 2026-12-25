@@ -34,6 +34,10 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
   and how it ended.
 - `RouterRealtimeConnection`: a typed form of the `realtime` block Comfy Router publishes on a
   realtime model's catalog entry, available as `RouterRealtimeSession.connection`.
+- `ComfyTokenStore.save(_:replacing:)`: saves refreshed tokens only if the stored refresh token is
+  still the one the refresh used. Existing stores compile unchanged and get a default that loads and
+  then saves; implement it as one step to close the gap between the two. `KeychainTokenStore` does,
+  within one process.
 
 ### Changed
 
@@ -53,7 +57,10 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
   passes, instead of waiting for the refresh to finish. The refresh itself still completes, so the
   new token is stored and other waiting calls get it.
 - A client from `ComfyAuth.restoreClient` no longer saves refreshed tokens over a store that was
-  cleared or signed in again while the refresh was running. If you supply your own `tokenStore`
-  closure, it needs the same check.
+  cleared or signed in again while the refresh was running. Calls waiting on that refresh throw
+  `ComfyError.authExpired` after a sign-out, or `ComfyError.cancelled` after a new sign-in, instead of
+  continuing. A store that keeps the default `save(_:replacing:)` can still overwrite a change that
+  lands between its load and its save. If you supply your own `tokenStore` closure, it needs a check
+  of its own.
 
 [Unreleased]: https://github.com/Comfy-Org/comfy-swift-sdk/compare/0.6.0...HEAD
