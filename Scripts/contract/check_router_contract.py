@@ -30,9 +30,9 @@ hand-written tables — so the drift that matters is a spec edit that never reac
    arms itself with no further edit. A **partial** set is always a failure — that is a
    contract that genuinely disagrees with itself, not one that has not arrived.
 
-4. **The two discovery routes vs ``spec/router-openapi.yaml``.** Path and method again, for the
-   catalog list and the per-model schema read. These never stand down: the vendored spec
-   declares both, so either one missing is drift.
+4. **The three discovery routes vs ``spec/router-openapi.yaml``.** Path and method again, for the
+   catalog list, the single-model entry and the per-model schema read. These never stand down:
+   the vendored spec declares all three, so any one missing is drift.
 
 Mirrors the router half of the Python SDK's ``scripts/check_drift.py``.
 ``Tests/ComfySwiftSDKTests/RouterErrorMappingTests.swift`` asserts the Swift-side half of
@@ -43,8 +43,8 @@ Exit codes:
   0  the tables and the spec agree
   1  a bucket is missing, extra or misordered; a constant has drifted; a queue or discovery
      operation is declared on a different path or method than the SDK binds; only some of the
-     four queue operations, or not both discovery ones, are declared; or an input could not be
-     read
+     four queue operations, or not all three discovery ones, are declared; or an input could
+     not be read
 """
 
 from __future__ import annotations
@@ -81,9 +81,10 @@ QUEUE_OPERATIONS = (
     ("cancelRouterModelRequest", "put", "requestCancelPathTemplate"),
 )
 
-# The two discovery routes, in the same form.
+# The three discovery routes, in the same form.
 DISCOVERY_OPERATIONS = (
     ("listRouterModels", "get", "catalogPathTemplate"),
+    ("getRouterModel", "get", "modelPathTemplate"),
     ("getRouterModelInputSchema", "get", "schemaPathTemplate"),
 )
 
@@ -402,7 +403,7 @@ def check_queue_routes(doc):
 
 
 def check_discovery_routes(doc):
-    """The SDK's two discovery route constants against the spec's. True on drift."""
+    """The SDK's three discovery route constants against the spec's. True on drift."""
     declared = declared_routes(doc, DISCOVERY_OPERATIONS)
     missing = [
         operation for operation, _, _ in DISCOVERY_OPERATIONS if operation not in declared

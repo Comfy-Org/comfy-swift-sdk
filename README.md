@@ -326,6 +326,8 @@ for try await model in client.models.list() where !model.isRealtime {
 
 `list()` sends nothing until you iterate it, then follows the catalog page by page to its end. For a "load more" button, read one page at a time with `list(cursor:limit:).page()`, which returns `data`, `hasMore`, `nextCursor`, the `limit` actually served and `requestId`. The server defaults to 20 models a page and clamps above 100. A short page does not mean the catalog has ended; only `hasMore == false` does. Each entry also carries `billing`, `schemaEtag` and `isRealtime` — a realtime model cannot be passed to `run` — and `fields` holds the whole entry as the server sent it.
 
+A realtime model's connection details are under `fields["realtime"]`: the path that opens a session, its transport and message encoding, the credentials it accepts, and its billing unit and session cap. `RouterRealtimeConnection` is the typed form of that block. The SDK cannot open a realtime session yet, and no public call returns the type yet.
+
 `schema(_:)` returns one model's input and output schemas as an OpenAPI document. Store its `etag` and pass it back to skip the download while nothing has changed:
 
 ```swift

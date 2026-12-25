@@ -1101,7 +1101,7 @@ extension RouterTransport {
 /// share that case.
 internal struct RouterInvalidResponseError: LocalizedError, Equatable {
 
-    /// Which route answered — `"submit"`, `"status"`, `"catalog"` or `"schema"`.
+    /// Which route answered — `"submit"`, `"status"`, `"catalog"`, `"model"` or `"schema"`.
     internal let route: String
 
     /// What was wrong with it, in SDK terms. Never response text: the body is
