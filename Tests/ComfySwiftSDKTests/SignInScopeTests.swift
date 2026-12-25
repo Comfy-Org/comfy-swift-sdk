@@ -578,7 +578,85 @@ struct SignInScopeTests {
         #expect(sends.events == ["POST requests", "GET status"])
     }
 
+    /// `path` is the queue read that gets the `401`, after a new sign-in lands.
+    @Test("a new sign-in that stops a queued run hands back its handle", arguments: ["status", "result"])
+    func queued_run_stopped_by_sign_in_keeps_handle(path stopped: String) async throws {
+        let sends = EventLog()
+        let store = Store(Self.stored("A"))
+        TestURLProtocol.install { request in
+            let path = request.url?.path ?? ""
+            sends.record(request.httpMethod ?? "")
+            if request.httpMethod == "POST" {
+                let response = HTTPURLResponse(
+                    url: request.url!, statusCode: 202, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json", "Preference-Applied": "respond-async"]
+                )!
+                return (response, Data(#"{"request_id":"req-1","status":"IN_QUEUE"}"#.utf8))
+            }
+            if stopped == "result", path.hasSuffix("/status") {
+                return Self.respond(request, 200, #"{"request_id":"req-1","status":"COMPLETED"}"#)
+            }
+            store.put(Self.stored("B"))
+            return Self.respond(request, 401)
+        }
+        defer { TestURLProtocol.uninstall() }
+
+        let client = ComfyCloudClient(
+            credential: ComfyAuth.makeRefreshableCredential(
+                store: store, initialExpiry: Date().addingTimeInterval(900)
+            ),
+            config: .comfyIOSRouter,
+            projectId: nil,
+            session: TestURLProtocol.makeStubSession()
+        )
+        do {
+            _ = try await client.models.run(
+                "bfl/flux-2-pro", input: ["prompt": "a cat"], respondAsync: true, timeout: 30
+            )
+            Issue.record("the run should have been stopped")
+        } catch ComfyError.unknown(let underlying as RouterRequestDetached) {
+            #expect(underlying.handle.requestId == "req-1")
+            #expect(underlying.handle.idempotencyKey != nil)
+        }
+        // One submit, no server-side cancel, and nothing sent again as the new sign-in.
+        #expect(sends.events == (stopped == "status" ? ["POST", "GET"] : ["POST", "GET", "GET"]))
+    }
+
     // MARK: - Reading the stored sign-in
+
+    /// The store becomes unreadable at the refresh, or at the re-send that follows it.
+    @Test("a store that cannot be read is reported instead of authExpired", arguments: [true, false])
+    func failed_read_after_failure_is_not_auth_expired(refreshFails: Bool) async throws {
+        let sends = EventLog()
+        let unreadable = Flag()
+        TestURLProtocol.install { request in
+            if Self.isRefresh(request) { return Self.rotated(request) }
+            sends.record("send")
+            if sends.events.count == 2 { unreadable.set() }
+            return Self.respond(request, 401)
+        }
+        defer { TestURLProtocol.uninstall() }
+
+        let transport = Transport(
+            session: TestURLProtocol.makeStubSession(),
+            baseURL: URL(string: "https://cloud.comfy.org")!,
+            credential: .oauthRefreshable(
+                tokenProvider: {
+                    guard !unreadable.isSet else { throw ComfyError.timeout }
+                    return Self.token("A")
+                },
+                refreshProvider: {
+                    guard refreshFails else { return "refresh-A-1" }
+                    unreadable.set()
+                    throw ComfyError.authExpired
+                },
+                tokenStore: { _ in },
+                expiryProvider: { Date().addingTimeInterval(900) }
+            )
+        )
+        #expect(await Self.outcome { try await transport.validateAuth() } == "ComfyError.timeout")
+        #expect(sends.events.count == (refreshFails ? 1 : 2))
+    }
 
     @Test("a store that cannot be read stops the 401 retry instead of skipping the sign-in check")
     func failed_read_is_not_an_unknown_sign_in() async throws {

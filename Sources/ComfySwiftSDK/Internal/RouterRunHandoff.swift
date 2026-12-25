@@ -115,7 +115,8 @@ extension RouterTransport {
     /// that `401` re-send the billable request.
     ///
     /// Nothing is cancelled server-side on any path out. When time runs out the run is still the
-    /// queue's, so the caller gets the handle that collects it.
+    /// queue's, so the caller gets the handle that collects it. The same goes for a new sign-in
+    /// that stops a read.
     internal func followHandoff(
         _ handoff: RunHandoff,
         path: ModelPath,
@@ -152,7 +153,7 @@ extension RouterTransport {
         } catch {
             // The poll loop retries every transient failure until the deadline, so one coming
             // out of it means time ran out — whether the last poll was answered or not.
-            guard Self.transientPollFailure(error) == nil else { throw detached() }
+            guard !Self.leavesRunCollectable(error) else { throw detached() }
             throw Self.stamping(idempotencyKey, on: error)
         }
 
@@ -172,7 +173,7 @@ extension RouterTransport {
         } catch {
             // The run is finished and billed, and asking again may well answer, so a dropped
             // download hands over the handle just as an exhausted poll does.
-            guard Self.transientPollFailure(error) == nil else { throw detached() }
+            guard !Self.leavesRunCollectable(error) else { throw detached() }
             throw Self.stamping(idempotencyKey, on: error)
         }
 
@@ -186,6 +187,14 @@ extension RouterTransport {
             replayed: handoff.replayed,
             handedOff: true
         )
+    }
+
+    /// Whether a queue read that ended in `error` should hand the caller the handle: a transient
+    /// failure, or a ``ComfyError/cancelled`` the caller did not ask for, which is how a new
+    /// sign-in stops a read. The bare error would name neither the request nor a minted key.
+    private static func leavesRunCollectable(_ error: any Error) -> Bool {
+        if case ComfyError.cancelled = error { return !Task.isCancelled }
+        return transientPollFailure(error) != nil
     }
 
     /// `error` with the run's key on it when it is a ``RouterError``.

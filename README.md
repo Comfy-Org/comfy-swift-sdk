@@ -176,7 +176,12 @@ The client follows `store`, so once a new sign-in is saved there, new calls use 
 progress stays with the sign-in it started under: if it gets a `401` and finds a newer sign-in, it throws
 `ComfyError.cancelled` rather than being sent again as the new one, even for the same user. A workflow
 submit and its image uploads count as one request here. A `subscribe`, or a run handed to the queue,
-does not: each of its requests uses the sign-in stored when it is sent.
+does not: each of its requests uses the sign-in stored when it is sent. If a new sign-in stops a queued
+run, the error is a `RouterRequestDetached` carrying the handle, as when time runs out.
+
+Sign-ins are told apart by the `fam` claim in the access token. If either token has no readable `fam`,
+the SDK treats the two as the same sign-in and does not make these checks: a request can be sent again
+as the new sign-in, and a workflow submit can go out under a different sign-in than its image uploads.
 
 A token refresh can finish after the user has signed out or switched account. To keep it from writing
 over that change, implement `ComfyTokenStore.save(_:replacing:)` as a single step. The default loads
@@ -341,7 +346,8 @@ do {
     )
     print("Image URL:", result.output["images"][0]["url"].stringValue ?? "")
 } catch ComfyError.unknown(let underlying as RouterRequestDetached) {
-    // Time ran out after the handoff, or the finished output failed to download. Collect it later.
+    // After the handoff, time ran out, the output failed to download, or the user signed in again.
+    // Collect it later.
     myDatabase.save(model: underlying.handle.model, requestId: underlying.handle.requestId)
 }
 ```

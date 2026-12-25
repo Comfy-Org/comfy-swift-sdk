@@ -325,8 +325,9 @@ public struct RouterModels: Sendable {
     ///     `https` URL with a host, no userinfo, and no query or fragment — all thrown before
     ///     any request is sent.
     ///   - ``ComfyError/unknown(underlying:)`` when `input` is not JSON-serialisable, or wrapping
-    ///     a ``RouterRequestDetached`` when, after Router queued the run, `timeout` elapsed or
-    ///     the finished output could not be downloaded (a dropped connection or a `5xx`).
+    ///     a ``RouterRequestDetached`` when, after Router queued the run, `timeout` elapsed, the
+    ///     finished output could not be downloaded (a dropped connection or a `5xx`), or a new
+    ///     sign-in stopped the wait.
     ///   - ``ComfyError/authInvalid`` / ``ComfyError/authExpired`` when the credential is
     ///     refused (an OAuth client refreshes once and retries under the same key first).
     ///   - ``ComfyError/offline``, ``ComfyError/timeout``, ``ComfyError/network(underlying:)``
