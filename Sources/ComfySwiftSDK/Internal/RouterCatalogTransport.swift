@@ -20,9 +20,19 @@ extension RouterTransport {
     /// The contract declares no maximum for a tag; its own are 66 characters.
     private static let etagMaxLength = 512
 
-    /// How many empty pages in a row one walk follows before it gives up. An empty page is legal
-    /// mid-walk, but it yields nothing, so the caller's loop body never runs and cannot `break`.
-    internal static let maximumConsecutiveEmptyPages = 32
+    /// The contract's maximum page size, which bounds what one empty page can count for.
+    internal static let maximumPageSize = 100
+
+    /// How many entries' worth of empty pages in a row one walk follows before it gives up. An
+    /// empty page is legal mid-walk, but it yields nothing, so the caller's loop body never runs
+    /// and cannot `break`. Counted in entries, not pages, so a small `limit` does not end a walk
+    /// that a larger one would finish.
+    internal static let maximumConsecutiveSkippedEntries = 32 * maximumPageSize
+
+    /// How many pages one walk reads in total, so a server that never ends its catalog cannot
+    /// keep a caller that collects the whole walk sending requests forever. Far above any real
+    /// catalog, even at one model a page.
+    internal static let maximumPagesPerWalk = 10_000
 
     // MARK: - Catalog
 
@@ -146,8 +156,8 @@ extension RouterTransport {
               parsed is [String: Any] else {
             throw Self.invalidResponse(route: "schema", detail: "not a readable JSON object")
         }
-        // `RouterJSON` cannot safely hold a document nested past this limit, but such a document
-        // is still valid, so it reads as `.null` and `data` carries it.
+        // `RouterJSON` cannot safely hold a document nested past this limit, or one whose depth
+        // cannot be scanned because it is not UTF-8. It reads as `.null`, and `data` carries it.
         let isTooDeep = RouterErrorMapping.exceedsDepth(
             response.data, limit: RouterErrorMapping.parsedBodyMaxDepth
         )
