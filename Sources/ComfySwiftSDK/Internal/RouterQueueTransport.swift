@@ -234,7 +234,8 @@ extension RouterTransport {
             // over-long hint is still the server asking to be polled less often, and honouring
             // a minute of it is strictly better than falling back to a half-second schedule.
             retryAfter: RouterErrorMapping.retryAfterHint(headers: response.headers)
-                .map { min($0, RouterRequestHandle.maximumRetryAfter) }
+                .map { min($0, RouterRequestHandle.maximumRetryAfter) },
+            upstreamDetail: RouterErrorMapping.upstreamDetail(root["upstream_detail"].stringValue)
         )
     }
 
@@ -695,7 +696,10 @@ extension RouterTransport {
                             httpStatus: 200,
                             detail: "Request \(requestId) completed with \(errorType.rawValue).",
                             requestId: status.requestId,
-                            idempotencyKey: nil
+                            idempotencyKey: nil,
+                            // This throw replaces the collect read, so the status is the only
+                            // place the reason can come from.
+                            upstreamDetail: status.upstreamDetail
                         )
                     )
                 }

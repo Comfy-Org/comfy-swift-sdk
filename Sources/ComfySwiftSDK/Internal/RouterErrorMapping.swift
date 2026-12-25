@@ -30,6 +30,8 @@ enum RouterErrorMapping {
     private static let requestIdHeader = "x-comfy-request-id"
     private static let retryAfterHeader = "retry-after"
     private static let replayedHeader = "idempotent-replayed"
+    private static let upstreamDetailHeader = "x-comfy-upstream-detail"
+    private static let refusalCategoryHeader = "x-comfy-refusal-category"
 
     /// The window a `Retry-After` is honoured over **on the two collect answers**, in
     /// seconds. Outside it the header is dropped — this SDK reports no advice rather than
@@ -236,6 +238,14 @@ enum RouterErrorMapping {
     /// it, which is the same judgement applied one layer down.
     private static let errorTypeMaxLength = 128
 
+    /// Upper bound, in Unicode scalars, on a stored `upstream_detail`. The contract caps it at
+    /// 200 characters; the margin means a conforming value is never cut here.
+    private static let upstreamDetailMaxLength = 256
+
+    /// Upper bound, in Unicode scalars, on a stored ``RouterRefusalCategory`` raw value, which is
+    /// kept when unrecognised.
+    private static let refusalCategoryMaxLength = 128
+
     /// `value` truncated to ``detailMaxLength`` scalars.
     ///
     /// Measured in Unicode scalars for the same reason the request id is: one extended grapheme
@@ -311,8 +321,42 @@ enum RouterErrorMapping {
             // `Idempotent-Replayed` asserts "served from the key's record rather than run
             // again" — billing-relevant — so a blank header, a `false` from a proxy, and a
             // call that carried no key must none of them produce `true`.
-            replayed: resolvedKey != nil && isTrue(replayedHeader, in: normalizedHeaders)
+            replayed: resolvedKey != nil && isTrue(replayedHeader, in: normalizedHeaders),
+            // Body first on both: the queued collect sends these in the body alone.
+            upstreamDetail: upstreamDetail(root?["upstream_detail"].stringValue)
+                ?? upstreamDetail(normalizedHeaders[upstreamDetailHeader]),
+            refusalCategory: errorType == .contentPolicyViolation
+                ? refusalCategory(headers: normalizedHeaders, root: root)
+                : nil
         )
+    }
+
+    /// `raw` as a storable `upstream_detail`: trimmed, capped, control and format scalars
+    /// replaced with `.`, and `nil` when blank.
+    ///
+    /// Shared with the queue's status read, which carries the same field on a `200`.
+    static func upstreamDetail(_ raw: String?) -> String? {
+        nonBlank(raw, cappedTo: upstreamDetailMaxLength)
+    }
+
+    /// The body's `refusal_category`, else its header mirror. An unrecognised value is kept.
+    private static func refusalCategory(
+        headers: [String: String],
+        root: RouterJSON?
+    ) -> RouterRefusalCategory? {
+        let raw = nonBlank(root?["refusal_category"].stringValue, cappedTo: refusalCategoryMaxLength)
+            ?? nonBlank(headers[refusalCategoryHeader], cappedTo: refusalCategoryMaxLength)
+        return raw.map(RouterRefusalCategory.init(rawValue:))
+    }
+
+    private static func nonBlank(_ raw: String?, cappedTo maxLength: Int) -> String? {
+        guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !trimmed.isEmpty else { return nil }
+        // Sanitised at storage, as the request id is: callers show and log these directly.
+        let scalars = trimmed.unicodeScalars.prefix(maxLength).map { scalar in
+            unsafeInLogLine.contains(scalar) ? "." : scalar
+        }
+        return String(String.UnicodeScalarView(scalars))
     }
 
     /// The two success-path response headers, read with exactly the rules ``routerError(status:headers:body:idempotencyKey:)``

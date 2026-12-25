@@ -405,6 +405,76 @@ struct RouterQueueTests {
         }
     }
 
+    // MARK: - upstream_detail
+
+    private static let refusedStatus =
+        #"{"request_id":"req-1","status":"COMPLETED","error_type":"invalid_input","upstream_detail":" height too small "}"#
+
+    @Test("status: upstream_detail is decoded when sent, nil otherwise, and never rendered")
+    func status_decodes_upstream_detail() async throws {
+        let long = String(repeating: "x", count: 5000)
+        var routes = Routes()
+        routes.status = [
+            Stub(200, body: Self.refusedStatus),
+            Stub(200, body: #"{"status":"COMPLETED","error_type":"invalid_input"}"#),
+            Stub(200, body: #"{"status":"COMPLETED","error_type":"invalid_input","upstream_detail":"  "}"#),
+            Stub(200, body: #"{"status":"COMPLETED","error_type":"invalid_input","upstream_detail":"\#(long)"}"#)
+        ]
+        installStub(routes, log: RequestLog())
+        defer { TestURLProtocol.uninstall() }
+        let handle = try makeModels().handle(Self.modelId, requestId: "req-1")
+
+        let status = try await handle.status()
+        #expect(status.upstreamDetail == "height too small")
+        for rendered in ["\(status)", String(reflecting: status)] {
+            #expect(!rendered.contains("height too small"))
+            #expect(rendered.contains("upstreamDetail: present"))
+        }
+
+        let absent = try await handle.status()
+        #expect(absent.upstreamDetail == nil)
+        #expect(!absent.description.contains("upstreamDetail"))
+        #expect(try await handle.status().upstreamDetail == nil)
+        #expect(try await handle.status().upstreamDetail?.unicodeScalars.count == 256)
+    }
+
+    @Test("result: a failure read off the status carries its upstream_detail")
+    func completion_failure_carries_upstream_detail() async throws {
+        var routes = Routes()
+        routes.status = [Stub(200, body: Self.refusedStatus)]
+        installStub(routes, log: RequestLog())
+        defer { TestURLProtocol.uninstall() }
+
+        do {
+            _ = try await makeModels().handle(Self.modelId, requestId: "req-1").result()
+            Issue.record("expected a throw")
+        } catch {
+            let routerError = try #require(Self.routerError(from: error))
+            #expect(routerError.errorType == .invalidInput)
+            #expect(routerError.upstreamDetail == "height too small")
+        }
+    }
+
+    @Test("result: a collect error body carries upstream_detail with no headers")
+    func collect_error_body_carries_upstream_detail() async throws {
+        var routes = Routes()
+        routes.result = [
+            Stub(400, body: #"{"detail":"d","error_type":"invalid_input","upstream_detail":"height too small"}"#)
+        ]
+        installStub(routes, log: RequestLog())
+        defer { TestURLProtocol.uninstall() }
+
+        do {
+            _ = try await makeModels().handle(Self.modelId, requestId: "req-1").result()
+            Issue.record("expected a throw")
+        } catch {
+            let routerError = try #require(Self.routerError(from: error))
+            #expect(routerError.httpStatus == 400)
+            #expect(routerError.errorType == .invalidInput)
+            #expect(routerError.upstreamDetail == "height too small")
+        }
+    }
+
     // MARK: - handle(_:requestId:)
 
     @Test("handle(_:requestId:) rebuilds a handle with NO request made")
