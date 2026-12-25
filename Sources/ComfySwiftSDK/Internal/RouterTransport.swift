@@ -752,8 +752,8 @@ internal actor RouterTransport {
     ///   re-sending the same key joins it.
     /// - `504 deadline_exceeded` — Comfy stopped holding the connection at its own bound while
     ///   the generation kept running; the same key collects it.
-    /// A result GET separately opts into `503 service_unavailable` with `Retry-After`,
-    /// which means the existing result is retained and another read can collect it.
+    /// The result GET and the discovery GETs separately opt into `503 service_unavailable` with
+    /// `Retry-After`: they are reads, so asking again dispatches and bills nothing.
     ///
     /// The `429` case below is not a third contract pairing but tolerance for an intermediary
     /// that adds `Retry-After` to a rate-limit answer of its own — see the comment on it.
@@ -765,7 +765,7 @@ internal actor RouterTransport {
     internal static func collectDelay(
         status: Int,
         error: RouterError,
-        allowsResultReadBackoff: Bool = false
+        allowsReadBackoff: Bool = false
     ) -> TimeInterval? {
         guard let retryAfter = error.retryAfter else { return nil }
 
@@ -781,9 +781,9 @@ internal actor RouterTransport {
         case 429: collectable = true
         case 409: collectable = error.errorType == .concurrencyLimitExceeded
         case 504: collectable = error.errorType == .deadlineExceeded
-        // A busy result GET with Retry-After keeps the original output. This
-        // pairing applies only to the result route, never a generation POST.
-        case 503: collectable = allowsResultReadBackoff && error.errorType == .serviceUnavailable
+        // A busy GET with Retry-After can simply be read again. This pairing applies only to
+        // the result and discovery reads, never a generation POST.
+        case 503: collectable = allowsReadBackoff && error.errorType == .serviceUnavailable
         default: collectable = false
         }
         guard collectable else { return nil }
@@ -1000,12 +1000,12 @@ internal actor RouterTransport {
     /// ``parseModelId(_:)`` and ``validatedRequestId(_:)`` — which is why composition goes
     /// through `percentEncodedPath` rather than `appendingPathComponent`.
     ///
-    /// `query` defaults to empty because the queued-delivery routes carry no SDK query items of
-    /// their own; only the run route does.
+    /// `path` is `nil` only for the catalog route, whose template names no model. `query` defaults
+    /// to empty because only the run and catalog routes carry SDK query items.
     internal static func routeURL(
         baseURL: URL,
         template: String,
-        path: ModelPath,
+        path: ModelPath? = nil,
         requestId: String? = nil,
         query: [URLQueryItem] = []
     ) throws -> URL {
@@ -1026,8 +1026,11 @@ internal actor RouterTransport {
         }
 
         var route = template
-            .replacingOccurrences(of: "{provider}", with: path.provider)
-            .replacingOccurrences(of: "{model}", with: path.model)
+        if let path {
+            route = route
+                .replacingOccurrences(of: "{provider}", with: path.provider)
+                .replacingOccurrences(of: "{model}", with: path.model)
+        }
         if let requestId {
             route = route.replacingOccurrences(of: "{request_id}", with: requestId)
         }

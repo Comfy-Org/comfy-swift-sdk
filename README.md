@@ -35,6 +35,7 @@ no Combine — just structured concurrency. It powers the **Comfy Go** iOS app.
 - **Authenticate** — an API key, or "Sign in with Comfy" OAuth (authorization-code + PKCE)
 - **Run a Comfy Router model** — `client.models.run("bfl/flux-2-pro", input: [...])`, one synchronous call, idempotency-keyed
 - **Queue a Comfy Router model** — `client.models.submit` / `subscribe` / `handle`, poll-authoritative queued delivery with an event stream
+- **Discover Comfy Router models** — `client.models.list()` walks the live catalog, `client.models.schema(_:etag:)` reads one model's schemas
 
 ## Requirements
 
@@ -298,6 +299,29 @@ The SDK re-sends under the same key by itself for the two answers the contract s
 Re-running with the same `input` produces byte-identical request bytes across app launches — the SDK serialises with sorted keys precisely so that a relaunch collects the replay instead of tripping the `409 invalid_input` that a re-used key with a *differing* request earns.
 
 **Errors.** Router failures arrive as `ComfyError.router(RouterError)` with a spec-declared `errorType` to branch on — `.invalidInput`, `.insufficientCredits`, `.modelNotFound`, `.notEnabled`, `.deadlineExceeded` and the rest — plus `detail`, `validationErrors` for a `422`, `requestId` to quote in a support request, and the `idempotencyKey` the call ran under. A malformed model ID throws `ComfyError.serverRejected(reason: .other("invalid_model_id"))` *before* any request goes out. The catalog's IDs are exactly two segments: the `{provider}/{model}/{variant}` form that appears in the contract's prose is not addressable on this route, and is refused with its own identifier, `"invalid_model_id_variant_unsupported"`.
+
+## Comfy Router — model discovery (`list` / `schema`)
+
+Ask Router what it serves instead of shipping a model list in your app:
+
+```swift
+for try await model in client.models.list() where !model.isRealtime {
+    print(model.id)   // "bfl/flux-2-pro" — pass it straight to `run`
+}
+```
+
+`list()` sends nothing until you iterate it, then follows the catalog page by page to its end. For a "load more" button, read one page at a time with `list(cursor:limit:).page()`, which returns `data`, `hasMore`, `nextCursor`, the `limit` actually served and `requestId`. The server defaults to 20 models a page and clamps above 100. A short page does not mean the catalog has ended; only `hasMore == false` does. Each entry also carries `billing`, `schemaEtag` and `isRealtime` — a realtime model cannot be passed to `run` — and `fields` holds the whole entry as the server sent it.
+
+`schema(_:)` returns one model's input and output schemas as an OpenAPI document. Store its `etag` and pass it back to skip the download while nothing has changed:
+
+```swift
+let result = try await client.models.schema("bfl/flux-2-pro", etag: savedEtag)
+if let document = result.document {
+    save(document, etag: result.etag)
+}   // otherwise result.isUnchanged — your copy is current
+```
+
+The SDK keeps no cache of either. Both calls use the same credential, host and `ComfyError.router` errors as `run`, with an unknown model reported as `.modelNotFound`. `timeout:` defaults to 30 seconds and applies to each page request rather than to a whole walk.
 
 ## Comfy Router — queued delivery (`submit` / `subscribe` / `handle`)
 

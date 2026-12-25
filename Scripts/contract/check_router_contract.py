@@ -30,6 +30,10 @@ hand-written tables — so the drift that matters is a spec edit that never reac
    arms itself with no further edit. A **partial** set is always a failure — that is a
    contract that genuinely disagrees with itself, not one that has not arrived.
 
+4. **The two discovery routes vs ``spec/router-openapi.yaml``.** Path and method again, for the
+   catalog list and the per-model schema read. These never stand down: the vendored spec
+   declares both, so either one missing is drift.
+
 Mirrors the router half of the Python SDK's ``scripts/check_drift.py``.
 ``Tests/ComfySwiftSDKTests/RouterErrorMappingTests.swift`` asserts the Swift-side half of
 the same invariants from ``swift test``; both exist on purpose — the suite is where a
@@ -37,9 +41,10 @@ contributor sees it, and this script is the job that fails a spec-only PR that n
 
 Exit codes:
   0  the tables and the spec agree
-  1  a bucket is missing, extra or misordered; a constant has drifted; a queue operation is
-     declared on a different path or method than the SDK binds, or only some of the four are
-     declared; or an input could not be read
+  1  a bucket is missing, extra or misordered; a constant has drifted; a queue or discovery
+     operation is declared on a different path or method than the SDK binds; only some of the
+     four queue operations, or not both discovery ones, are declared; or an input could not be
+     read
 """
 
 from __future__ import annotations
@@ -74,6 +79,12 @@ QUEUE_OPERATIONS = (
     ("getRouterModelRequestStatus", "get", "requestStatusPathTemplate"),
     ("getRouterModelRequestResult", "get", "requestResultPathTemplate"),
     ("cancelRouterModelRequest", "put", "requestCancelPathTemplate"),
+)
+
+# The two discovery routes, in the same form.
+DISCOVERY_OPERATIONS = (
+    ("listRouterModels", "get", "catalogPathTemplate"),
+    ("getRouterModelInputSchema", "get", "schemaPathTemplate"),
 )
 
 # Every HTTP method an OpenAPI path item may carry an operation under. Searched exhaustively
@@ -294,8 +305,8 @@ def sdk_run_route():
     return path_match.group(1), host_match.group(1)
 
 
-def declared_queue_routes(doc):
-    """``{operationId: (path, method)}`` for every queue operation the spec declares.
+def declared_routes(doc, operations):
+    """``{operationId: (path, method)}`` for each of ``operations`` the spec declares.
 
     Searched across every HTTP method rather than only the expected one — see
     ``HTTP_METHODS`` — so a route the spec moved to a different verb reports as the method
@@ -306,7 +317,7 @@ def declared_queue_routes(doc):
     if not isinstance(paths, dict):
         raise ContractError(f"{SPEC.relative_to(ROOT)} has no paths object.")
 
-    wanted = {operation for operation, _, _ in QUEUE_OPERATIONS}
+    wanted = {operation for operation, _, _ in operations}
     found = {}
     for path, item in paths.items():
         if not isinstance(item, dict):
@@ -330,8 +341,8 @@ def declared_queue_routes(doc):
     return found
 
 
-def sdk_queue_routes():
-    """``{RouterConstants property: template}`` for the four queue route constants."""
+def sdk_routes(operations):
+    """``{RouterConstants property: template}`` for the constants ``operations`` names."""
     if not CONSTANTS_SWIFT.exists():
         raise ContractError(f"{CONSTANTS_SWIFT.relative_to(ROOT)} is missing.")
     try:
@@ -342,7 +353,7 @@ def sdk_queue_routes():
         ) from exc
 
     templates = {}
-    for _, _, constant in QUEUE_OPERATIONS:
+    for _, _, constant in operations:
         match = re.search(rf'\b{constant}\s*(?::[^=]+)?=\s*"([^"]*)"', source)
         if not match:
             raise ContractError(
@@ -361,7 +372,7 @@ def check_queue_routes(doc):
     pipeline updates on its own schedule, and the client work lands before that sync. A
     partial set is a genuine disagreement and always fails.
     """
-    declared = declared_queue_routes(doc)
+    declared = declared_routes(doc, QUEUE_OPERATIONS)
     if not declared:
         notice(
             f"{SPEC.relative_to(ROOT)} declares none of the four queued-delivery operations "
@@ -371,7 +382,6 @@ def check_queue_routes(doc):
         )
         return False
 
-    templates = sdk_queue_routes()
     drifted = False
 
     missing = [
@@ -385,16 +395,43 @@ def check_queue_routes(doc):
         )
         drifted = True
 
-    for operation, method, constant in QUEUE_OPERATIONS:
+    drifted |= check_bound_routes(
+        QUEUE_OPERATIONS, declared, "queued-delivery", "RouterQueueTransport.swift"
+    )
+    return drifted
+
+
+def check_discovery_routes(doc):
+    """The SDK's two discovery route constants against the spec's. True on drift."""
+    declared = declared_routes(doc, DISCOVERY_OPERATIONS)
+    missing = [
+        operation for operation, _, _ in DISCOVERY_OPERATIONS if operation not in declared
+    ]
+    if missing:
+        fail(
+            f"{SPEC.relative_to(ROOT)} does not declare the discovery operations the SDK "
+            f"binds — missing: {', '.join(missing)}."
+        )
+    drifted = check_bound_routes(
+        DISCOVERY_OPERATIONS, declared, "discovery", "RouterCatalogTransport.swift"
+    )
+    return bool(missing) or drifted
+
+
+def check_bound_routes(operations, declared, kind, transport_file):
+    """Method and path of each declared operation against the SDK's binding. True on drift."""
+    templates = sdk_routes(operations)
+    drifted = False
+    for operation, method, constant in operations:
         if operation not in declared:
             continue
         declared_path, declared_method = declared[operation]
         if declared_method != method:
             fail(
-                f"the queued-delivery route {operation} has drifted from "
+                f"the {kind} route {operation} has drifted from "
                 f"{SPEC.relative_to(ROOT)}: the spec declares it as "
                 f"{declared_method.upper()} but the SDK sends {method.upper()} — update "
-                "RouterQueueTransport.swift to the spec's method."
+                f"{transport_file} to the spec's method."
             )
             drifted = True
         if templates[constant] != declared_path:
@@ -492,6 +529,11 @@ def main():
         failed = True
     try:
         failed |= check_queue_routes(doc)
+    except ContractError as exc:
+        fail(str(exc))
+        failed = True
+    try:
+        failed |= check_discovery_routes(doc)
     except ContractError as exc:
         fail(str(exc))
         failed = True

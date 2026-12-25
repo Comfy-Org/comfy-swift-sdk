@@ -188,8 +188,8 @@ internal enum SDKLog {
         )
     }
 
-    /// A Comfy Router queue response whose envelope did not carry the field the contract
-    /// declares. `route` and `detail` are the SDK's own fixed strings, never response text.
+    /// A Comfy Router queue or discovery response whose envelope did not carry the field the
+    /// contract declares. `route` and `detail` are the SDK's own fixed strings, never response text.
     internal static func routerInvalidResponse(route: String, detail: String) {
         emit(
             category: "router",
