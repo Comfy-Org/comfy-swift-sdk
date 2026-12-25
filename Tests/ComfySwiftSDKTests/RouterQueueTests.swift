@@ -86,6 +86,8 @@ struct RouterQueueTests {
         /// caller, which is how `Transport.translate` reaches its `.offline` / `.network` /
         /// `.timeout` cases in a test.
         let error: URLError?
+        /// How `body` is encoded on the wire.
+        var encoding = String.Encoding.utf8
 
         init(_ status: Int, headers: [String: String] = [:], body: String = "{}") {
             self.status = status
@@ -155,7 +157,7 @@ struct RouterQueueTests {
                 httpVersion: "HTTP/1.1",
                 headerFields: headers
             )!
-            return (response, Data(stub.body.utf8))
+            return (response, stub.body.data(using: stub.encoding)!)
         }
     }
 
@@ -358,6 +360,20 @@ struct RouterQueueTests {
         } catch {
             #expect(Self.rejectionIdentifier(error) == "invalid_request_id")
         }
+    }
+
+    @Test("submit and status: a UTF-16 answer still yields the request id and the state")
+    func queue_reads_utf16_control_responses() async throws {
+        let log = RequestLog()
+        var routes = Routes()
+        routes.submit[0].encoding = .utf16LittleEndian
+        routes.status[0].encoding = .utf16LittleEndian
+        installStub(routes, log: log)
+        defer { TestURLProtocol.uninstall() }
+
+        let handle = try await makeModels().submit(Self.modelId, input: ["prompt": "x"])
+        #expect(handle.requestId == "req-1")
+        #expect(try await handle.status().state == .completed)
     }
 
     @Test("submit: 200, 201 and 202 are all an acceptance — what proves one is the request_id")
