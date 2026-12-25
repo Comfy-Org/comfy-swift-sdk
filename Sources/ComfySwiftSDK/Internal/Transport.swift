@@ -60,16 +60,19 @@ internal actor Transport {
     /// The error for a call on `signIn` that failed with `error`: ``ComfyError/cancelled`` when the
     /// store now holds a different sign-in, so an app that signs out on
     /// ``ComfyError/authExpired`` does not clear the new one. If the store cannot be read, that error
-    /// is returned instead, because nothing then shows whose sign-in `error` is about. A cancelled
-    /// caller gets ``ComfyError/cancelled`` without a read.
+    /// is returned instead, because nothing then shows whose sign-in `error` is about. A caller
+    /// cancelled by then gets ``ComfyError/cancelled``, even when its sign-in is unknown.
     private func failure(_ error: any Error, on signIn: String?) async -> any Error {
-        guard signIn != nil else { return error }
         guard !Task.isCancelled else { return ComfyError.cancelled }
+        guard signIn != nil else { return error }
+        let outcome: any Error
         do {
-            return SignInID.differ(signIn, try await currentSignIn()) ? ComfyError.cancelled : error
+            outcome = SignInID.differ(signIn, try await currentSignIn()) ? ComfyError.cancelled : error
         } catch let readError {
-            return readError
+            outcome = readError
         }
+        // Again, because the caller may have been cancelled during that read.
+        return Task.isCancelled ? ComfyError.cancelled : outcome
     }
 
     /// Waits for a running refresh that belongs to a different sign-in than `signIn`, ignoring how

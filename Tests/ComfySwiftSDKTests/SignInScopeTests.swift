@@ -732,12 +732,22 @@ struct SignInScopeTests {
         #expect(sends.events == [Self.token("A"), Self.token("A", "rotated")])
     }
 
-    @Test("a call cancelled as its re-send is refused throws .cancelled, not authExpired")
-    func cancelled_during_refused_resend() async throws {
-        TestURLProtocol.install { Self.rotated($0) }
+    @Test(
+        "a call cancelled as its re-send is refused throws .cancelled, not authExpired",
+        arguments: [true, false]
+    )
+    func cancelled_during_refused_resend(hasFam: Bool) async throws {
+        TestURLProtocol.install { request in
+            hasFam ? Self.rotated(request) : Self.respond(request, 200, """
+                {"access_token":"opaque-2","refresh_token":"refresh-2","expires_in":900}
+                """)
+        }
         defer { TestURLProtocol.uninstall() }
 
-        let transport = Self.transport(Store(Self.stored("A")), expiresIn: 900)
+        let opaque = ComfyStoredTokens(
+            accessToken: "opaque-1", refreshToken: "refresh-1", expiresAt: Date().addingTimeInterval(900)
+        )
+        let transport = Self.transport(Store(hasFam ? Self.stored("A") : opaque), expiresIn: 900)
         let sends = EventLog()
         let call = Task {
             await Self.outcome {
@@ -752,6 +762,54 @@ struct SignInScopeTests {
         }
         #expect(await call.value == "ComfyError.cancelled")
         #expect(sends.events.count == 2)
+    }
+
+    @Test(
+        "a call cancelled while the store is read after a refused re-send throws .cancelled",
+        arguments: [true, false]
+    )
+    func cancelled_during_read_after_refused_resend(readFails: Bool) async throws {
+        TestURLProtocol.install { Self.rotated($0) }
+        defer { TestURLProtocol.uninstall() }
+
+        let store = Store(Self.stored("A"))
+        let refused = Flag()
+        let readAfter = Flag()
+        let transport = Transport(
+            session: TestURLProtocol.makeStubSession(),
+            baseURL: URL(string: "https://cloud.comfy.org")!,
+            credential: .oauthRefreshable(
+                tokenProvider: {
+                    if refused.isSet {
+                        readAfter.set()
+                        withUnsafeCurrentTask { $0?.cancel() }
+                        if readFails { throw ComfyError.timeout }
+                    }
+                    return try await store.load()?.accessToken ?? ""
+                },
+                refreshProvider: { try await store.load()?.refreshToken ?? "" },
+                tokenStore: { try await store.save(ComfyStoredTokens(
+                    accessToken: $0.accessToken, refreshToken: "refresh-A-rotated",
+                    expiresAt: Date().addingTimeInterval(900)
+                )) },
+                expiryProvider: { Date().addingTimeInterval(900) }
+            )
+        )
+        let sends = EventLog()
+        let call = Task {
+            await Self.outcome {
+                try await transport.withAuthRetry {
+                    var request = URLRequest(url: URL(string: "https://cloud.comfy.org/api/queue")!)
+                    try await transport.applyAuth(to: &request)
+                    sends.record("send")
+                    if sends.events.count == 2 { refused.set() }
+                    throw ComfyError.authInvalid
+                }
+            }
+        }
+        #expect(await call.value == "ComfyError.cancelled")
+        #expect(sends.events.count == 2)
+        #expect(readAfter.isSet)
     }
 
     @Test("a call that found no token does not join the previous sign-in's refresh")
