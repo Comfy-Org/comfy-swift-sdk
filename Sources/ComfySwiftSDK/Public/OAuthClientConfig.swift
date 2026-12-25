@@ -8,7 +8,7 @@ import Foundation
 /// not part of this config; they live in the SDK and are the same for every app.
 ///
 /// Pass a value to ``ComfyCloudClient/buildAuthorizationRequest(config:)`` and
-/// ``ComfyCloudClient/exchangeAuthorizationCode(_:codeVerifier:config:)``. Apps that don't
+/// ``ComfyCloudClient/exchangeAuthorizationCode(_:codeVerifier:config:clientIdentity:)``. Apps that don't
 /// need to customize anything can rely on the default, ``comfyIOS``.
 public struct OAuthClientConfig: Sendable {
 

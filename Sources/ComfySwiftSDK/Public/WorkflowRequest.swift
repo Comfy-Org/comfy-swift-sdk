@@ -13,7 +13,7 @@ public struct WorkflowRequest: @unchecked Sendable {
     public let extraData: [String: Any]?
 
     /// The Comfy Cloud project this run acts in, overriding the client's default project. `nil`
-    /// or empty uses the client's ``ComfyCloudClient/init(credential:config:routerBaseURL:projectId:)``
+    /// or empty uses the client's ``ComfyCloudClient/init(credential:config:routerBaseURL:projectId:clientIdentity:)``
     /// value, and with neither set the run acts in the workspace's default project.
     public let projectId: String?
 

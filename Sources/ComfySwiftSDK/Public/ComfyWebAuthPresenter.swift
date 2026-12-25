@@ -1,14 +1,14 @@
 import Foundation
 
 /// The browser step of the interactive OAuth sign-in, injected into
-/// ``ComfyAuth/signIn(presenter:store:config:)`` so the SDK never imports
+/// ``ComfyAuth/signIn(presenter:store:config:clientIdentity:)`` so the SDK never imports
 /// `AuthenticationServices`.
 ///
 /// The SDK owns the whole authorization-code + PKCE handshake *except* actually presenting the
 /// authorize URL to the user — that requires `ASWebAuthenticationSession` (UIKit/AppKit surface),
 /// which the SDK deliberately keeps out of its import boundary (Foundation only). An app conforms a
 /// thin type to this protocol over its own `ASWebAuthenticationSession`, and hands it to
-/// ``ComfyAuth/signIn(presenter:store:config:)``.
+/// ``ComfyAuth/signIn(presenter:store:config:clientIdentity:)``.
 ///
 /// A conformer opens a web authentication session for `url`, waits for the callback delivered to
 /// `callbackURLScheme`, and returns that callback URL unchanged. The SDK then performs the
@@ -18,7 +18,7 @@ import Foundation
 ///
 /// - Important: On user dismissal (the person taps *Cancel* / closes the sheet), a conformer must
 ///   throw ``ComfyError/authCancelled`` — the same case the SDK propagates from
-///   ``ComfyAuth/signIn(presenter:store:config:)``, so callers distinguish "the user backed out"
+///   ``ComfyAuth/signIn(presenter:store:config:clientIdentity:)``, so callers distinguish "the user backed out"
 ///   from a genuine failure by catching a single, stable error type. Any other transport-level
 ///   error may be thrown as-is.
 /// - Important: ``authenticate(url:callbackURLScheme:)`` is `@MainActor`. `ASWebAuthenticationSession`
