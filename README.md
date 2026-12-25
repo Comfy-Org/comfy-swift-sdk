@@ -172,7 +172,7 @@ let client = try await ComfyAuth.signIn(presenter: WebAuthPresenter(), store: my
 
 Credentials are held privately and are never logged, returned, or interpolated into error messages. If
 you need the lower-level primitives, `ComfyCloudClient.buildAuthorizationRequest(config:)` and
-`exchangeAuthorizationCode(_:codeVerifier:config:)` remain available.
+`exchangeAuthorizationCode(_:codeVerifier:config:clientIdentity:)` remain available.
 
 ### Two tiers: bring-your-own vs. batteries-included (`ComfyAuthKit`)
 
@@ -208,6 +208,22 @@ the app's bundle id and throws `KeychainError.missingBundleIdentifier` in a proc
 CLI) rather than sharing a hard-coded namespace; pass an explicit `init(service:)` there and for test
 isolation. Reach for `ComfyAuthKit` when you want defaults; depend on `ComfySwiftSDK` alone when you
 want full control.
+
+## Identifying your app
+
+Every request carries an `X-Comfy-Client` header naming the SDK and its version. Pass a
+`ComfyClientIdentity` to name your app ahead of it:
+
+```swift
+let identity = ComfyClientIdentity(product: "my-app", version: "1.4.0")
+let client = ComfyCloudClient(apiKey: "your-api-key", clientIdentity: identity)
+// X-Comfy-Client: my-app/1.4.0 comfyswiftsdk/<sdk version>
+```
+
+`ComfyAuth.signIn`, `ComfyAuth.restoreClient` and `ComfyCloudClient.exchangeAuthorizationCode` take
+the same `clientIdentity:` argument. Characters that are not valid in an HTTP header token
+(whitespace, control characters, `/`, non-ASCII) are removed, and an identity whose product or
+version ends up empty is left out.
 
 ## Projects
 
@@ -412,6 +428,20 @@ A few pointers:
 - The SDK import boundary (sources import only `Foundation`, `CryptoKit`, and `os` — never `SwiftUI`, `SwiftData`, `Photos`, or `Security`) is enforced in-repo by `ImportBoundaryTests` under `swift test`.
 
 For anything substantial, open an issue first so we can talk through the approach.
+
+### Releasing
+
+A Swift package cannot read its own version at runtime, so the version the SDK reports is a constant
+that has to be bumped by hand:
+
+1. In a PR, set `ComfySDKInfo.version` in `Sources/ComfySwiftSDK/Internal/ComfySDKInfo.swift` and the
+   `from:` version under [Install](#install) to the new release, and merge it.
+2. On the merged commit, run `Scripts/release/check_sdk_version.sh <version>`. It must pass before you
+   tag: consumers can resolve a tag as soon as it is pushed.
+3. Tag that commit `<version>` (no `v` prefix), push the tag, and publish the GitHub release.
+
+The **Release version** workflow repeats the check on every version tag. If it fails, the tag ships a
+wrong version: fix the constant and release a new patch version rather than moving the tag.
 
 ## License
 

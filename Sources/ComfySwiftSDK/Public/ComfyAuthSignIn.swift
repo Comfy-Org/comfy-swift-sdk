@@ -10,7 +10,7 @@ extension ComfyAuth {
     /// `ASWebAuthenticationSession`), verifies the callback's `state` and extracts the code, exchanges
     /// the code for tokens, persists them through `store`, and returns a
     /// ``ComfyCloudClient`` in refreshable mode — the same client
-    /// ``restoreClient(store:config:)`` produces on a later launch. The browser step is injected so
+    /// ``restoreClient(store:config:clientIdentity:)`` produces on a later launch. The browser step is injected so
     /// the SDK never imports `AuthenticationServices`.
     ///
     /// The security-critical callback validation is performed here, not by the presenter:
@@ -25,6 +25,8 @@ extension ComfyAuth {
     ///   - config: The OAuth client config to authorize and exchange under. The same config is carried
     ///     through the exchange and into the returned client so the SDK-owned refresh grant's
     ///     `client_id` matches. Defaults to ``OAuthClientConfig/comfyIOS``.
+    ///   - clientIdentity: The app embedding the SDK, sent in the `X-Comfy-Client` header on the
+    ///     token exchange and by the returned client. See ``ComfyClientIdentity``.
     /// - Returns: A refreshable ``ComfyCloudClient`` authenticated with the freshly minted tokens.
     /// - Throws: ``ComfyError/authCancelled`` if the user dismisses the web session or the callback
     ///   carries no code; ``ComfyError/authStateMismatch`` if the callback's `state` is absent or does
@@ -39,36 +41,39 @@ extension ComfyAuth {
     ///   ``ComfyTokenStore/save(_:)`` raises — all propagated unchanged.
     /// - Note: If ``ComfyTokenStore/save(_:)`` fails *after* the code has been redeemed, the error
     ///   propagates and the freshly minted tokens are dropped rather than stored. The refresh token is
-    ///   then live on the server with no client record; the next ``signIn(presenter:store:config:)``
+    ///   then live on the server with no client record; the next ``signIn(presenter:store:config:clientIdentity:)``
     ///   mints a new pair and the orphaned one lapses on its own expiry. The SDK does not attempt a
     ///   revocation call, so a store whose `save` can fail should treat this as a normal retry.
     public static func signIn(
         presenter: ComfyWebAuthPresenter,
         store: ComfyTokenStore,
-        config: OAuthClientConfig = .comfyIOS
+        config: OAuthClientConfig = .comfyIOS,
+        clientIdentity: ComfyClientIdentity? = nil
     ) async throws -> ComfyCloudClient {
         try await signIn(
             presenter: presenter,
             store: store,
             config: config,
+            clientIdentity: clientIdentity,
             exchange: { code, codeVerifier, config in
                 try await ComfyCloudClient.exchangeAuthorizationCode(
-                    code, codeVerifier: codeVerifier, config: config
+                    code, codeVerifier: codeVerifier, config: config, clientIdentity: clientIdentity
                 )
             }
         )
     }
 
-    /// The testable core of ``signIn(presenter:store:config:)`` with the network exchange injected.
+    /// The testable core of ``signIn(presenter:store:config:clientIdentity:)`` with the network exchange injected.
     ///
     /// The public entry point supplies the real
-    /// ``ComfyCloudClient/exchangeAuthorizationCode(_:codeVerifier:config:)``; tests inject a stub so
+    /// ``ComfyCloudClient/exchangeAuthorizationCode(_:codeVerifier:config:clientIdentity:)``; tests inject a stub so
     /// the full orchestration can be exercised without a live token endpoint (the real static exchange
     /// builds its own `URLSession` and so isn't interceptable by the test URL protocol).
     static func signIn(
         presenter: ComfyWebAuthPresenter,
         store: ComfyTokenStore,
         config: OAuthClientConfig,
+        clientIdentity: ComfyClientIdentity? = nil,
         exchange: @Sendable (String, String, OAuthClientConfig) async throws -> OAuthTokenResponse
     ) async throws -> ComfyCloudClient {
         let request = ComfyCloudClient.buildAuthorizationRequest(config: config)
@@ -96,7 +101,8 @@ extension ComfyAuth {
         try await store.save(stored)
         return ComfyCloudClient(
             credential: makeRefreshableCredential(store: store, initialExpiry: stored.expiresAt),
-            config: config
+            config: config,
+            clientIdentity: clientIdentity
         )
     }
 }

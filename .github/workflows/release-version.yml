@@ -1,0 +1,26 @@
+name: Release version
+
+# The SDK reports ComfySDKInfo.version in the X-Comfy-Client header, and a Swift
+# package cannot read its own tag at runtime. Fail a version tag that was pushed
+# without bumping the constant.
+
+on:
+  push:
+    tags:
+      - '[0-9]*'
+      - 'v[0-9]*'
+
+permissions:
+  contents: read
+
+jobs:
+  check-version:
+    name: SDK version matches tag
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Compare ComfySDKInfo.version with the tag
+        env:
+          TAG: ${{ github.ref_name }}
+        run: Scripts/release/check_sdk_version.sh "$TAG"

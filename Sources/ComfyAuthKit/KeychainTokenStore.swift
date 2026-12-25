@@ -28,7 +28,7 @@ import Foundation
 import Security
 
 /// A Keychain-backed ``ComfyTokenStore``: persists the OAuth token triple across launches so
-/// ``ComfyAuth/restoreClient(store:config:)`` can rebuild a signed-in client without re-prompting.
+/// ``ComfyAuth/restoreClient(store:config:clientIdentity:)`` can rebuild a signed-in client without re-prompting.
 ///
 /// The three slots (access token, refresh token, expiry) are stored as separate
 /// `kSecClassGenericPassword` items under fixed account names, all sharing the configured

@@ -2,7 +2,7 @@ import Foundation
 
 internal actor OAuthExchanger {
 
-    private nonisolated let session: URLSession
+    nonisolated let session: URLSession
 
     internal init(session: URLSession) {
         self.session = session

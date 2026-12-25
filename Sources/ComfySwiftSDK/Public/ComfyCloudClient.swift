@@ -34,10 +34,14 @@ public final class ComfyCloudClient: Sendable {
     public let models: RouterModels
 
     /// The credential this client authenticates with. Internal so tests can assert the *mode* a
-    /// factory produced (e.g. that ``ComfyAuth/signIn(presenter:store:config:)`` returns an
+    /// factory produced (e.g. that ``ComfyAuth/signIn(presenter:store:config:clientIdentity:)`` returns an
     /// ``ComfyCredential/oauthRefreshable(tokenProvider:refreshProvider:tokenStore:expiryProvider:)``
     /// client) without a way to leak the credential across the public surface.
     let credential: ComfyCredential
+
+    /// The session every surface of this client sends on. Internal so tests can assert the headers
+    /// the public initializers configure.
+    let session: URLSession
 
     /// Creates a client authenticated with the given credential.
     ///
@@ -48,7 +52,7 @@ public final class ComfyCloudClient: Sendable {
     ///     ``ComfyCredential/oauthRefreshable(tokenProvider:refreshProvider:tokenStore:expiryProvider:)``
     ///     mode the SDK-owned refresh grant sends this config's ``OAuthClientConfig/clientId``, which
     ///     per RFC 6749 §6 must match the client the token was issued to. Pass the same config used
-    ///     with ``buildAuthorizationRequest(config:)`` / ``exchangeAuthorizationCode(_:codeVerifier:config:)``
+    ///     with ``buildAuthorizationRequest(config:)`` / ``exchangeAuthorizationCode(_:codeVerifier:config:clientIdentity:)``
     ///     (available as ``OAuthAuthorizationRequest/config``). Defaults to ``OAuthClientConfig/comfyIOS``;
     ///     ignored for non-refreshable credentials.
     ///   - routerBaseURL: The host ``models`` posts model runs to. Defaults to
@@ -62,18 +66,22 @@ public final class ComfyCloudClient: Sendable {
     ///     on a run's submit and image uploads. ``WorkflowRequest/projectId`` overrides it per run.
     ///     `nil` (the default) acts in the workspace's default project. Never sent to the Router
     ///     surface.
+    ///   - clientIdentity: The app embedding the SDK, sent ahead of the SDK's own token in the
+    ///     `X-Comfy-Client` header on every request, including the Router surface. `nil` (the
+    ///     default) sends the SDK token alone. See ``ComfyClientIdentity``.
     public convenience init(
         credential: ComfyCredential,
         config: OAuthClientConfig = .comfyIOS,
         routerBaseURL: URL = RouterModels.defaultBaseURL,
-        projectId: String? = nil
+        projectId: String? = nil,
+        clientIdentity: ComfyClientIdentity? = nil
     ) {
         self.init(
             credential: credential,
             config: config,
             routerBaseURL: routerBaseURL,
             projectId: projectId,
-            session: URLSession(configuration: ComfySDKInfo.sessionConfiguration())
+            session: URLSession(configuration: ComfySDKInfo.sessionConfiguration(identity: clientIdentity))
         )
     }
 
@@ -86,6 +94,7 @@ public final class ComfyCloudClient: Sendable {
         session: URLSession
     ) {
         self.credential = credential
+        self.session = session
         let transport = Transport(
             session: session,
             baseURL: Self.baseURL,
@@ -119,9 +128,15 @@ public final class ComfyCloudClient: Sendable {
     ///
     /// - Parameters:
     ///   - apiKey: The Comfy Cloud API key. Held privately; never logged or exposed.
-    ///   - projectId: The default project for runs. See ``init(credential:config:routerBaseURL:projectId:)``.
-    public convenience init(apiKey: String, projectId: String? = nil) {
-        self.init(credential: .apiKey(apiKey), projectId: projectId)
+    ///   - projectId: The default project for runs. See
+    ///     ``init(credential:config:routerBaseURL:projectId:clientIdentity:)``.
+    ///   - clientIdentity: The app embedding the SDK. See ``ComfyClientIdentity``.
+    public convenience init(
+        apiKey: String,
+        projectId: String? = nil,
+        clientIdentity: ComfyClientIdentity? = nil
+    ) {
+        self.init(credential: .apiKey(apiKey), projectId: projectId, clientIdentity: clientIdentity)
     }
 
     /// Submits a workflow to Comfy Cloud and returns a handle for streaming its lifecycle.
@@ -235,7 +250,7 @@ public final class ComfyCloudClient: Sendable {
     /// Mints a fresh PKCE code verifier and S256 challenge, a `state` nonce, and the fully-formed
     /// authorize URL. Open ``OAuthAuthorizationRequest/authorizationURL`` in an
     /// `ASWebAuthenticationSession`, then redeem the returned code with
-    /// ``exchangeAuthorizationCode(_:codeVerifier:config:)``.
+    /// ``exchangeAuthorizationCode(_:codeVerifier:config:clientIdentity:)``.
     ///
     /// - Parameter config: The OAuth client parameters (client id, redirect URI, scopes) to
     ///   build the request for. Defaults to ``OAuthClientConfig/comfyIOS``.
@@ -299,6 +314,8 @@ public final class ComfyCloudClient: Sendable {
     ///     match the config the authorization request was built with — pass the request's
     ///     ``OAuthAuthorizationRequest/config`` to keep them in lockstep. Defaults to
     ///     ``OAuthClientConfig/comfyIOS``.
+    ///   - clientIdentity: The app embedding the SDK, sent in the `X-Comfy-Client` header. Pass the
+    ///     same value the client is built with. See ``ComfyClientIdentity``.
     /// - Returns: An ``OAuthTokenResponse`` with the access and refresh tokens.
     /// - Throws: ``ComfyError`` on network failure, or
     ///   ``ComfyError/authCodeRejected(code:detail:)`` when the token endpoint refuses the
@@ -312,10 +329,18 @@ public final class ComfyCloudClient: Sendable {
     public static func exchangeAuthorizationCode(
         _ code: String,
         codeVerifier: String,
-        config: OAuthClientConfig = .comfyIOS
+        config: OAuthClientConfig = .comfyIOS,
+        clientIdentity: ComfyClientIdentity? = nil
     ) async throws -> OAuthTokenResponse {
-        let exchanger = OAuthExchanger(session: URLSession(configuration: ComfySDKInfo.sessionConfiguration()))
-        return try await exchanger.exchange(code: code, codeVerifier: codeVerifier, config: config)
+        try await makeExchanger(clientIdentity: clientIdentity)
+            .exchange(code: code, codeVerifier: codeVerifier, config: config)
+    }
+
+    /// Internal so tests can assert the headers the exchange's own session carries.
+    static func makeExchanger(clientIdentity: ComfyClientIdentity?) -> OAuthExchanger {
+        OAuthExchanger(
+            session: URLSession(configuration: ComfySDKInfo.sessionConfiguration(identity: clientIdentity))
+        )
     }
 
     private static func base64URLEncode(_ data: Data) -> String {

@@ -9,14 +9,14 @@ public struct OAuthAuthorizationRequest: Sendable {
     /// The random CSRF nonce to verify against the callback's `state`. Treat as a short-lived secret.
     public let state: String
 
-    /// The PKCE verifier to hand back to `ComfyCloudClient.exchangeAuthorizationCode(_:codeVerifier:config:)`. Treat as a secret.
+    /// The PKCE verifier to hand back to `ComfyCloudClient.exchangeAuthorizationCode(_:codeVerifier:config:clientIdentity:)`. Treat as a secret.
     public let codeVerifier: String
 
     /// The ``OAuthClientConfig`` this request was built with.
     ///
     /// Carried on the request so the redemption step can reuse the exact config that produced the
     /// authorize URL — pass it straight through to
-    /// ``ComfyCloudClient/exchangeAuthorizationCode(_:codeVerifier:config:)`` (and to the
+    /// ``ComfyCloudClient/exchangeAuthorizationCode(_:codeVerifier:config:clientIdentity:)`` (and to the
     /// ``ComfyCloudClient`` used for refresh) rather than re-specifying it and risking a
     /// `client_id` / `redirect_uri` mismatch that only surfaces as a server-rejected exchange.
     public let config: OAuthClientConfig
@@ -26,7 +26,7 @@ public struct OAuthAuthorizationRequest: Sendable {
     /// Performs the security-critical callback check: it reads the `code` and `state` query
     /// items, rejects a missing or empty `code`, and — the CSRF defense — requires the callback's
     /// `state` to equal this request's ``state``. Only then is the code returned for redemption
-    /// with ``ComfyCloudClient/exchangeAuthorizationCode(_:codeVerifier:config:)``.
+    /// with ``ComfyCloudClient/exchangeAuthorizationCode(_:codeVerifier:config:clientIdentity:)``.
     ///
     /// - Parameter url: The callback URL delivered to the app's OAuth redirect scheme.
     /// - Returns: The non-empty authorization `code` from the callback.

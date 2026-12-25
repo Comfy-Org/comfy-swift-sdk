@@ -22,7 +22,7 @@ import Foundation
 
 /// A ready-to-use ``ComfyWebAuthPresenter`` backed by `ASWebAuthenticationSession`.
 ///
-/// Hand an instance to ``ComfyAuth/signIn(presenter:store:config:)`` and it presents the authorize
+/// Hand an instance to ``ComfyAuth/signIn(presenter:store:config:clientIdentity:)`` and it presents the authorize
 /// URL in the system web sheet, retains the session until the callback fires (an unretained
 /// `ASWebAuthenticationSession` silently cancels mid-flow), and maps a user dismissal onto
 /// ``ComfyError/authCancelled`` — the stable error the SDK propagates so callers distinguish "the
