@@ -27,7 +27,8 @@ public struct RouterRunResult: Sendable {
     /// `result.output["images"][0]["url"].stringValue` is `nil` — not a crash — on a response
     /// with no images.
     ///
-    /// ``RouterJSON/null`` when the body was empty or was not JSON; ``data`` still carries it.
+    /// ``RouterJSON/null`` when the body was empty, was not JSON, was nested too deeply for
+    /// ``RouterJSON`` or was not UTF-8; ``data`` still carries it.
     public let output: RouterJSON
 
     /// The `X-Comfy-Request-Id` of the call — the id to quote in a support request, and the
@@ -349,7 +350,8 @@ public struct RouterModels: Sendable {
     ///   - limit: The page size to ask for, sent only when set. The server defaults to 20 and
     ///     clamps anything above 100; ``RouterModelPage/limit`` is the size it served. This
     ///     changes how many requests a walk takes, never which models it yields.
-    ///   - timeout: Bound on **each page request**, not on the whole walk. Defaults to
+    ///   - timeout: Bound on **each page request**, not on the whole walk. As with `run`, it
+    ///     cannot pre-empt an OAuth `refreshProvider` of your own that never returns. Defaults to
     ///     ``defaultDiscoveryTimeout``; must be between 1 second and 24 hours.
     /// - Returns: A ``RouterModelList``. Iterating it, or calling ``RouterModelList/page()``,
     ///   throws ``ComfyError``: ``ComfyError/router(_:)`` for a Router refusal, the same
@@ -374,8 +376,9 @@ public struct RouterModels: Sendable {
     ///   - model: The canonical `{provider}/{model}` model ID — same rules as `run`.
     ///   - etag: A ``RouterSchemaResult/etag`` or ``RouterCatalogModel/schemaEtag``, quotes
     ///     included. Pass it only if you still hold the document it names.
-    ///   - timeout: Bound on the whole read. Defaults to ``defaultDiscoveryTimeout``; must be
-    ///     between 1 second and 24 hours.
+    ///   - timeout: Bound on the whole read. As with `run`, it cannot pre-empt an OAuth
+    ///     `refreshProvider` of your own that never returns. Defaults to
+    ///     ``defaultDiscoveryTimeout``; must be between 1 second and 24 hours.
     /// - Throws: ``ComfyError``. ``ComfyError/router(_:)`` for a Router refusal, with
     ///   ``RouterErrorType/modelNotFound`` for a model Router does not serve;
     ///   ``ComfyError/serverRejected(reason:)`` before anything is sent for a malformed model ID,

@@ -842,6 +842,22 @@ struct RouterErrorMappingTests {
         #expect(escaped.detail == #"a"b[[[c"#)
     }
 
+    @Test func the_depth_scan_is_not_fooled_by_utf16_or_utf32() throws {
+        // `JSONSerialization` accepts both. In them, a character such as U+0122 contributes a
+        // stray quote byte that would leave a UTF-8 scan inside a string for the rest of the body.
+        let nested = String(repeating: "[", count: 80) + String(repeating: "]", count: 80)
+        let text = "{\"a\":\"\u{0122}\",\"b\":\(nested)}"
+        let encodings: [String.Encoding] = [
+            .utf16LittleEndian, .utf16BigEndian, .utf32LittleEndian, .utf32BigEndian, .utf16,
+        ]
+        for encoding in encodings {
+            let body = try #require(text.data(using: encoding))
+            #expect(RouterErrorMapping.exceedsDepth(body, limit: 64), "\(encoding)")
+            #expect(RouterTransport.output(from: body) == .null, "\(encoding)")
+        }
+        #expect(RouterTransport.output(from: Data("{\"a\":\"\u{0122}\"}".utf8))["a"].stringValue == "\u{0122}")
+    }
+
     @Test func a_giant_string_cannot_hide_inside_a_small_subtree() {
         // "A count cap is not a content cap" applies one level down too: counting every string
         // leaf as 1 node made `{"blob": "<64 MiB>"}` a two-node subtree that cleared any node

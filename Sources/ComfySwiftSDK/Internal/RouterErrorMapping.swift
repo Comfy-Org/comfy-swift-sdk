@@ -442,11 +442,16 @@ enum RouterErrorMapping {
     /// Byte-level and quote-aware: a `[` inside a string literal is text, not nesting, and an
     /// escaped quote does not end the string. No allocation and one pass, because this runs
     /// before the SDK has agreed to spend anything on the response.
+    ///
+    /// The scan reads UTF-8, but `JSONSerialization` also accepts UTF-16 and UTF-32, where half a
+    /// code unit can look like a quote and hide the nesting after it. Both put a NUL byte beside
+    /// every bracket and UTF-8 JSON never contains one, so a NUL counts as too deep.
     static func exceedsDepth(_ body: Data, limit: Int) -> Bool {
         var depth = 0
         var inString = false
         var escaped = false
         for byte in body {
+            if byte == 0x00 { return true }
             if inString {
                 if escaped { escaped = false }
                 else if byte == 0x5C { escaped = true }       // backslash

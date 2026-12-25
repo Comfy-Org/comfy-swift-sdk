@@ -342,8 +342,8 @@ for try await model in client.models.list() where !model.isRealtime {
 
 ```swift
 let result = try await client.models.schema("bfl/flux-2-pro", etag: savedEtag)
-if let document = result.document {
-    save(document, etag: result.etag)
+if let data = result.data {
+    save(data, etag: result.etag)
 }   // otherwise result.isUnchanged — your copy is current
 ```
 

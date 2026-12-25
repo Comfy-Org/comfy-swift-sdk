@@ -60,17 +60,19 @@ struct RouterCatalogTests {
     private static let catalogURL = "https://api.comfy.org/v2/models"
     private static let schemaURL = "https://api.comfy.org/v2/models/bfl/flux-2-pro/openapi.json"
 
-    private func makeModels(credential: ComfyCredential = .apiKey("catalog-key")) -> RouterModels {
+    private func makeModels() -> RouterModels {
+        RouterModels(baseURL: RouterModels.defaultBaseURL, transport: makeTransport())
+    }
+
+    private func makeTransport() -> RouterTransport {
         let session = TestURLProtocol.makeStubSession()
         let transport = Transport(
             session: session,
             baseURL: URL(string: "https://cloud.comfy.org")!,
-            credential: credential
+            credential: .apiKey("catalog-key")
         )
-        let baseURL = RouterModels.defaultBaseURL
-        return RouterModels(
-            baseURL: baseURL,
-            transport: RouterTransport(session: session, baseURL: baseURL, transport: transport)
+        return RouterTransport(
+            session: session, baseURL: RouterModels.defaultBaseURL, transport: transport
         )
     }
 
@@ -196,7 +198,7 @@ struct RouterCatalogTests {
 
     @Test("a run of empty pages with ever-new cursors ends the walk, which could not `break` itself")
     func endless_empty_pages_throw() async throws {
-        let stubs = (1...40).map { Stub(body: Self.page([], next: "c\($0)")) }
+        let stubs = (1...40).map { Stub(body: Self.page([], next: "c\($0)", limit: 100)) }
         let log = install(stubs)
         defer { TestURLProtocol.uninstall() }
 
@@ -204,7 +206,38 @@ struct RouterCatalogTests {
             _ = try await Self.collect(makeModels().list())
         }
         #expect(Self.invalidRoute(error) == "catalog")
-        #expect(log.requests.count == RouterTransport.maximumConsecutiveEmptyPages)
+        #expect(log.requests.count == 32)
+    }
+
+    @Test("a small page size does not end a walk that crosses many empty pages", arguments: [
+        #""limit":1,"#, "",
+    ])
+    func small_empty_pages_are_followed(servedLimit: String) async throws {
+        let empty = (1...40).map {
+            Stub(body: #"{"data":[],"has_more":true,\#(servedLimit)"next_cursor":"c\#($0)"}"#)
+        }
+        let log = install(empty + [Stub(body: Self.page([Self.entry("a/one")], limit: 1))])
+        defer { TestURLProtocol.uninstall() }
+
+        #expect(try await Self.collect(makeModels().list(limit: 1)) == ["a/one"])
+        #expect(log.requests.count == 41)
+    }
+
+    @Test("a catalog that never ends throws at the page cap, after yielding the pages before it")
+    func endless_catalog_throws() async throws {
+        let log = install((1...5).map { Stub(body: Self.page([Self.entry("a/m\($0)")], next: "c\($0)")) })
+        defer { TestURLProtocol.uninstall() }
+
+        let list = RouterModelList(
+            transport: makeTransport(), cursor: nil, limit: nil, timeout: 30, maximumPages: 3
+        )
+        var ids: [String] = []
+        let error = await #expect(throws: ComfyError.self) {
+            for try await model in list { ids.append(model.id) }
+        }
+        #expect(Self.invalidRoute(error) == "catalog")
+        #expect(ids == ["a/m1", "a/m2"])
+        #expect(log.requests.count == 3)
     }
 
     @Test("an empty or over-long cursor is refused before sending, not read as the first page")
