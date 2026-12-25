@@ -111,8 +111,8 @@ internal actor RouterTransport {
     internal static let defaultMaximumAttempts = 32
 
     /// - Parameters:
-    ///   - session: The client's own `URLSession` — already carrying `X-Comfy-Client` from
-    ///     ``ComfySDKInfo/sessionConfiguration()``.
+    ///   - session: The client's own `URLSession` — already carrying `X-Comfy-Client`, and
+    ///     `Comfy-Usage-Source` when set, from ``ComfySDKInfo/sessionConfiguration(identity:usageSource:)``.
     ///   - baseURL: The Router host. ``RouterConstants/defaultBaseURL`` in production; a
     ///     redirect for tests and staging.
     ///   - transport: The client's ``Transport``, used purely for its credential handling.

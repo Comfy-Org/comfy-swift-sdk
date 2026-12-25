@@ -122,6 +122,16 @@ struct ComfyAuthTests {
             == "comfy-ios/1.4.0 comfyswiftsdk/\(ComfySDKInfo.version)")
     }
 
+    @Test("restoreClient threads the usage source into the client's session")
+    func restoreClientThreadsUsageSource() async throws {
+        let client = try #require(await ComfyAuth.restoreClient(
+            store: InMemoryTokenStore(tokens()),
+            usageSource: "comfy-ios"
+        ))
+        #expect(client.session.configuration.httpAdditionalHeaders?["Comfy-Usage-Source"] as? String
+            == "comfy-ios")
+    }
+
     // MARK: - Closure adapters: token / refresh providers
 
     @Test("tokenProvider returns the stored access token")

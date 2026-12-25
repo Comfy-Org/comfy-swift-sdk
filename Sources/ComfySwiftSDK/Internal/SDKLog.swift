@@ -21,6 +21,10 @@ internal enum SDKLog {
         subsystem: "org.comfy.ComfySwiftSDK",
         category: "router"
     )
+    private static let configurationLogger = Logger(
+        subsystem: "org.comfy.ComfySwiftSDK",
+        category: "configuration"
+    )
 
     nonisolated(unsafe) internal static var _testSink: SDKLogSink?
 
@@ -111,6 +115,16 @@ internal enum SDKLog {
             category: "polling",
             logger: pollingLogger,
             "polling.empty-output-exhausted job=\(jobId)"
+        )
+    }
+
+    /// A `usageSource` that cannot be sent, so the client goes out unattributed. Takes no value:
+    /// the rejected text is the caller's and must not reach a public log line.
+    internal static func usageSourceIgnored() {
+        emit(
+            category: "configuration",
+            logger: configurationLogger,
+            "usageSource ignored: must be 1 to \(ComfySDKInfo.maxUsageSourceBytes) bytes of printable ASCII with no spaces"
         )
     }
 

@@ -34,7 +34,7 @@ public final class ComfyCloudClient: Sendable {
     public let models: RouterModels
 
     /// The credential this client authenticates with. Internal so tests can assert the *mode* a
-    /// factory produced (e.g. that ``ComfyAuth/signIn(presenter:store:config:clientIdentity:)`` returns an
+    /// factory produced (e.g. that ``ComfyAuth/signIn(presenter:store:config:clientIdentity:usageSource:)`` returns an
     /// ``ComfyCredential/oauthRefreshable(tokenProvider:refreshProvider:tokenStore:expiryProvider:)``
     /// client) without a way to leak the credential across the public surface.
     let credential: ComfyCredential
@@ -69,19 +69,29 @@ public final class ComfyCloudClient: Sendable {
     ///   - clientIdentity: The app embedding the SDK, sent ahead of the SDK's own token in the
     ///     `X-Comfy-Client` header on every request, including the Router surface. `nil` (the
     ///     default) sends the SDK token alone. See ``ComfyClientIdentity``.
+    ///   - usageSource: The product surface the client's calls come from, e.g. `comfy-ios`, sent
+    ///     verbatim in the `Comfy-Usage-Source` header on every request, including the Router
+    ///     surface. `nil` (the default) sends no such header. The value must be 1 to 64 bytes of
+    ///     printable ASCII with no spaces; anything else is ignored and logged without its value,
+    ///     and the header is not sent.
+    ///     Name the surface, never the user.
     public convenience init(
         credential: ComfyCredential,
         config: OAuthClientConfig = .comfyIOS,
         routerBaseURL: URL = RouterModels.defaultBaseURL,
         projectId: String? = nil,
-        clientIdentity: ComfyClientIdentity? = nil
+        clientIdentity: ComfyClientIdentity? = nil,
+        usageSource: String? = nil
     ) {
         self.init(
             credential: credential,
             config: config,
             routerBaseURL: routerBaseURL,
             projectId: projectId,
-            session: URLSession(configuration: ComfySDKInfo.sessionConfiguration(identity: clientIdentity))
+            session: URLSession(configuration: ComfySDKInfo.sessionConfiguration(
+                identity: clientIdentity,
+                usageSource: usageSource
+            ))
         )
     }
 
@@ -110,8 +120,8 @@ public final class ComfyCloudClient: Sendable {
             transport: transport
         )
         self.reattachCoordinator = ReattachCoordinator(transport: transport)
-        // Shares the session — and so the `X-Comfy-Client` header — and the transport, which is
-        // where credential injection and the OAuth refresh live. Only the base URL differs.
+        // Shares the session — and so the `X-Comfy-Client` and `Comfy-Usage-Source` headers — and the
+        // transport, which is where credential injection and the OAuth refresh live. Only the base URL differs.
         self.models = RouterModels(
             baseURL: routerBaseURL,
             transport: RouterTransport(
@@ -129,14 +139,22 @@ public final class ComfyCloudClient: Sendable {
     /// - Parameters:
     ///   - apiKey: The Comfy Cloud API key. Held privately; never logged or exposed.
     ///   - projectId: The default project for runs. See
-    ///     ``init(credential:config:routerBaseURL:projectId:clientIdentity:)``.
+    ///     ``init(credential:config:routerBaseURL:projectId:clientIdentity:usageSource:)``.
     ///   - clientIdentity: The app embedding the SDK. See ``ComfyClientIdentity``.
+    ///   - usageSource: The product surface the client's calls come from. See
+    ///     ``init(credential:config:routerBaseURL:projectId:clientIdentity:usageSource:)``.
     public convenience init(
         apiKey: String,
         projectId: String? = nil,
-        clientIdentity: ComfyClientIdentity? = nil
+        clientIdentity: ComfyClientIdentity? = nil,
+        usageSource: String? = nil
     ) {
-        self.init(credential: .apiKey(apiKey), projectId: projectId, clientIdentity: clientIdentity)
+        self.init(
+            credential: .apiKey(apiKey),
+            projectId: projectId,
+            clientIdentity: clientIdentity,
+            usageSource: usageSource
+        )
     }
 
     /// Submits a workflow to Comfy Cloud and returns a handle for streaming its lifecycle.
@@ -315,7 +333,8 @@ public final class ComfyCloudClient: Sendable {
     ///     ``OAuthAuthorizationRequest/config`` to keep them in lockstep. Defaults to
     ///     ``OAuthClientConfig/comfyIOS``.
     ///   - clientIdentity: The app embedding the SDK, sent in the `X-Comfy-Client` header. Pass the
-    ///     same value the client is built with. See ``ComfyClientIdentity``.
+    ///     same value the client is built with. See ``ComfyClientIdentity``. The exchange never sends
+    ///     `Comfy-Usage-Source`: that header attributes a client's calls, and no client exists yet.
     /// - Returns: An ``OAuthTokenResponse`` with the access and refresh tokens.
     /// - Throws: ``ComfyError`` on network failure, or
     ///   ``ComfyError/authCodeRejected(code:detail:)`` when the token endpoint refuses the

@@ -185,6 +185,19 @@ struct ComfyAuthSignInTests {
             == "comfy-ios/1.4.0 comfyswiftsdk/\(ComfySDKInfo.version)")
     }
 
+    @Test("signIn threads the usage source into the returned client's session")
+    func signInThreadsUsageSource() async throws {
+        let client = try await ComfyAuth.signIn(
+            presenter: FakePresenter(behavior: .validCallback(code: "c"), seen: CapturedPresentation()),
+            store: InMemoryTokenStore(),
+            config: .comfyIOS,
+            usageSource: "comfy-ios",
+            exchange: stubExchange(capture: CapturedExchange())
+        )
+        #expect(client.session.configuration.httpAdditionalHeaders?["Comfy-Usage-Source"] as? String
+            == "comfy-ios")
+    }
+
     @Test("signIn feeds the exchange the callback's code and the request's verifier")
     func signInThreadsCodeAndVerifierIntoExchange() async throws {
         let store = InMemoryTokenStore()
