@@ -185,7 +185,7 @@ struct RouterRunTests {
     }
 
     /// One stubbed HTTP response.
-    private struct Stub {
+    private struct Stub: Sendable {
         let status: Int
         let headers: [String: String]
         let body: String
@@ -937,8 +937,8 @@ struct RouterRunTests {
 
     @Test("a 2xx the run contract does not declare is not reported as a finished run", arguments: [202, 204, 206])
     func undeclared_2xx_is_not_a_success(status: Int) async throws {
-        // The run route is synchronous and declares exactly one success, `200`. A `202` in
-        // particular means the generation is still pending — returning it as a `RouterRunResult`
+        // The run route declares exactly one finished answer, `200`. A bare `202`, with neither
+        // header that marks a queue handoff, is not one this SDK can follow — returning it as a `RouterRunResult`
         // with `.null` output would tell the caller a run finished when it had not.
         let log = RequestLog()
         installStub([Stub(status, body: "{}")], log: log)
@@ -1315,6 +1315,7 @@ struct RouterRunTests {
         let direct = try #require(await capture {
             try await transport.run(
                 path: RouterTransport.parseModelId(Self.modelId),
+                model: Self.modelId,
                 body: Data("{}".utf8),
                 idempotencyKey: "11111111-1111-1111-1111-111111111111",
                 timeout: .nan
@@ -2034,6 +2035,476 @@ struct RouterRunTests {
             log.entries.first?.url?.absoluteString
                 == "https://router.staging.test/v2/models/bfl/flux-2-pro"
         )
+    }
+
+    // MARK: - respondAsync and the 202 queue handoff
+
+    private static let statusPath = "/v2/models/bfl/flux-2-pro/requests/queue-1/status"
+    private static let resultPath = "/v2/models/bfl/flux-2-pro/requests/queue-1"
+    private static let preferenceApplied = ["Preference-Applied": "respond-async"]
+
+    /// The handoff body, whose URLs point off-origin: following any of them is a failure.
+    private static let handoffBody = """
+    {"request_id":"queue-1","status":"IN_QUEUE","queue_position":3,\
+    "status_url":"https://evil.example.test/s","response_url":"https://evil.example.test/r",\
+    "cancel_url":"https://evil.example.test/c"}
+    """
+
+    /// Answers each route from its own script, repeating the last entry. A `nil` result stub
+    /// fails in transit with `resultFailure` instead of answering.
+    private func installHandoffStub(
+        run: [Stub],
+        status: [Stub] = [Stub(200, body: #"{"request_id":"queue-1","status":"COMPLETED"}"#)],
+        result: Stub? = Stub(200, headers: ["X-Comfy-Request-Id": "fetch-req"], body: imageOutput),
+        resultFailure: URLError.Code = .timedOut,
+        log: RequestLog
+    ) {
+        TestURLProtocol.install { request in
+            log.record(request)
+            let path = request.url?.path ?? ""
+            let stub: Stub
+            if request.httpMethod == "POST" {
+                stub = run[min(log.entries.filter { $0.method == "POST" }.count, run.count) - 1]
+            } else if path.hasSuffix("/status") {
+                stub = status[min(Self.reads(log, Self.statusPath), status.count) - 1]
+            } else if let result {
+                stub = result
+            } else {
+                throw URLError(resultFailure)
+            }
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: stub.status, httpVersion: "HTTP/1.1",
+                headerFields: stub.headers.merging(["Content-Type": "application/json"]) { old, _ in old }
+            )!
+            return (response, Data(stub.body.utf8))
+        }
+    }
+
+    private static func reads(_ log: RequestLog, _ path: String) -> Int {
+        log.entries.filter { $0.url?.path == path }.count
+    }
+
+    /// One `POST`, no cancel, and nothing sent off-origin.
+    private static func expectSubmittedOnce(_ log: RequestLog, sourceLocation: SourceLocation = #_sourceLocation) {
+        #expect(log.entries.filter { $0.method == "POST" }.count == 1, sourceLocation: sourceLocation)
+        #expect(!log.entries.contains { $0.method == "PUT" }, sourceLocation: sourceLocation)
+        #expect(log.entries.allSatisfy { $0.url?.host == "api.comfy.org" }, sourceLocation: sourceLocation)
+    }
+
+    private static func detachedHandle(from error: (any Error)?) -> RouterRequestHandle? {
+        guard case .unknown(let underlying)? = error as? ComfyError,
+              let detached = underlying as? RouterRequestDetached,
+              detached.cancellationError == nil else { return nil }
+        return detached.handle
+    }
+
+    @Test("no Prefer header is sent by default, and one is when opted in; a 200 reads the same either way", arguments: [false, true])
+    func a_200_is_unchanged_whether_or_not_opted_in(optedIn: Bool) async throws {
+        let log = RequestLog()
+        installStub([Stub(200, headers: ["X-Comfy-Request-Id": "run-req"], body: Self.imageOutput)], log: log)
+        defer { TestURLProtocol.uninstall() }
+
+        let models = makeModels()
+        let result = optedIn
+            ? try await models.run(Self.modelId, input: ["prompt": "a cat"], respondAsync: true)
+            : try await models.run(Self.modelId, input: ["prompt": "a cat"])
+
+        #expect(log.count == 1)
+        #expect(log.entries[0].headers["Prefer"] == (optedIn ? "respond-async" : nil))
+        #expect(log.entries[0].headers["Idempotency-Key"] == result.idempotencyKey)
+        #expect(result.data == Data(Self.imageOutput.utf8))
+        #expect(result.requestId == "run-req")
+        #expect(!result.handedOff)
+    }
+
+    @Test("an in-call re-send keeps Prefer, the key and the bytes, and a 202 is polled to the native result with one accepted POST")
+    func a_handoff_after_a_resend_is_polled_to_the_result() async throws {
+        let log = RequestLog()
+        installHandoffStub(
+            run: [
+                Stub(
+                    409,
+                    headers: ["X-Comfy-Error-Type": "concurrency_limit_exceeded", "Retry-After": "1"],
+                    body: #"{"error_type":"concurrency_limit_exceeded","detail":"in flight"}"#
+                ),
+                Stub(202, headers: Self.preferenceApplied, body: Self.handoffBody)
+            ],
+            log: log
+        )
+        defer { TestURLProtocol.uninstall() }
+
+        let result = try await makeModels().run(
+            Self.modelId, input: ["prompt": "a cat"], respondAsync: true, idempotencyKey: "key-1", timeout: 30
+        )
+
+        let posts = log.entries.filter { $0.method == "POST" }
+        #expect(posts.count == 2)
+        #expect(posts.allSatisfy { $0.headers["Prefer"] == "respond-async" })
+        #expect(posts.allSatisfy { $0.headers["Idempotency-Key"] == "key-1" })
+        #expect(posts[0].body == posts[1].body)
+        #expect(result.handedOff)
+        #expect(result.data == Data(Self.imageOutput.utf8))
+    }
+
+    @Test("a 202 handoff is polled on the contract's own routes and reports the RUN request's identity")
+    func a_handoff_is_polled_and_reports_the_run_request() async throws {
+        let log = RequestLog()
+        installHandoffStub(
+            run: [Stub(
+                202,
+                headers: ["preference-applied": "respond-async", "X-Comfy-Request-Id": "run-req"],
+                body: Self.handoffBody
+            )],
+            status: [
+                Stub(200, body: #"{"request_id":"queue-1","status":"IN_PROGRESS"}"#),
+                Stub(200, body: #"{"request_id":"queue-1","status":"COMPLETED"}"#)
+            ],
+            result: Stub(
+                200,
+                headers: ["X-Comfy-Request-Id": "fetch-req", "Idempotent-Replayed": "true"],
+                body: Self.imageOutput
+            ),
+            log: log
+        )
+        defer { TestURLProtocol.uninstall() }
+
+        let result = try await makeModels().run(
+            Self.modelId, input: ["prompt": "a cat"], respondAsync: true, idempotencyKey: "key-1", timeout: 30
+        )
+
+        Self.expectSubmittedOnce(log)
+        #expect(log.entries.map { $0.url?.path } == [
+            "/v2/models/bfl/flux-2-pro", Self.statusPath, Self.statusPath, Self.resultPath
+        ])
+        // The preference and the key belong to the run, not to the reads that follow it.
+        #expect(log.entries.dropFirst().allSatisfy {
+            $0.headers["Prefer"] == nil && $0.headers["Idempotency-Key"] == nil
+        })
+        #expect(result.output["images"][0]["url"].stringValue == "https://cdn.example.test/a.png")
+        #expect(result.requestId == "run-req")
+        #expect(result.idempotencyKey == "key-1")
+        #expect(!result.replayed)
+        #expect(result.handedOff)
+    }
+
+    @Test("a replayed 202 is followed without opting in, and a 202 with no request id reports none")
+    func a_replayed_handoff_is_followed_without_opt_in() async throws {
+        let log = RequestLog()
+        installHandoffStub(
+            run: [Stub(202, headers: ["Idempotent-Replayed": "true"], body: Self.handoffBody)],
+            log: log
+        )
+        defer { TestURLProtocol.uninstall() }
+
+        let result = try await makeModels().run(Self.modelId, input: ["prompt": "a cat"])
+
+        Self.expectSubmittedOnce(log)
+        #expect(log.entries[0].headers["Prefer"] == nil)
+        #expect(result.handedOff)
+        #expect(result.replayed)
+        #expect(result.requestId == nil)
+    }
+
+    @Test("a 202 that is not a handoff, or names no usable request_id, is an error and is not polled", arguments: [
+        ([:], handoffBody),
+        (["Preference-Applied": "return=minimal"], handoffBody),
+        (preferenceApplied, "{}"),
+        (preferenceApplied, "[]"),
+        (preferenceApplied, "not json"),
+        (preferenceApplied, #"{"request_id":""}"#),
+        (preferenceApplied, #"{"request_id":7}"#),
+        (preferenceApplied, #"{"request_id":".."}"#),
+        (preferenceApplied, #"{"request_id":"a/../../b"}"#),
+        (["Idempotent-Replayed": "true"], "{}"),
+        (["Idempotent-Replayed": "false"], handoffBody),
+        (["Idempotent-Replayed": ""], handoffBody)
+    ] as [([String: String], String)])
+    func an_unfollowable_202_is_an_error(headers: [String: String], body: String) async throws {
+        let log = RequestLog()
+        installHandoffStub(
+            run: [Stub(202, headers: headers.merging(["X-Comfy-Request-Id": "run-req"]) { old, _ in old }, body: body)],
+            log: log
+        )
+        defer { TestURLProtocol.uninstall() }
+
+        let thrown = await capture {
+            try await makeModels().run(
+                Self.modelId, input: ["prompt": "a cat"], respondAsync: true, idempotencyKey: "key-1", timeout: 5
+            )
+        }
+
+        let routerError = try #require(thrown.flatMap(Self.routerError(from:)))
+        #expect(routerError.errorType == .unknown("comfy-sdk/undeclared_status_202"))
+        #expect(routerError.idempotencyKey == "key-1")
+        #expect(routerError.requestId == "run-req")
+        #expect(log.count == 1)
+    }
+
+    @Test("a handed-off completion that reports an error_type throws it typed, and fetches no result")
+    func a_failed_completion_is_thrown_typed() async throws {
+        let log = RequestLog()
+        installHandoffStub(
+            run: [Stub(202, headers: Self.preferenceApplied, body: Self.handoffBody)],
+            status: [Stub(200, body: """
+            {"request_id":"queue-1","status":"COMPLETED","error_type":"content_policy_violation",\
+            "upstream_detail":"blocked"}
+            """)],
+            log: log
+        )
+        defer { TestURLProtocol.uninstall() }
+
+        let thrown = await capture {
+            try await makeModels().run(
+                Self.modelId, input: ["prompt": "a cat"], respondAsync: true, idempotencyKey: "key-1", timeout: 5
+            )
+        }
+
+        let routerError = try #require(thrown.flatMap(Self.routerError(from:)))
+        #expect(routerError.errorType == .contentPolicyViolation)
+        #expect(routerError.upstreamDetail == "blocked")
+        #expect(routerError.idempotencyKey == "key-1")
+        #expect(Self.reads(log, Self.resultPath) == 0)
+        Self.expectSubmittedOnce(log)
+    }
+
+    @Test("Preference-Applied is read as RFC 7240 writes it", arguments: [
+        ("respond-async", true),
+        ("Respond-Async", true),
+        ("wait=10, respond-async", true),
+        ("wait=10,\trespond-async ", true),
+        ("respond-async; foo=bar", true),
+        ("respond-async=1", true),
+        (#"foo="a\"b, respond-async", respond-async"#, true),
+        (#"foo="x, respond-async""#, false),
+        (#"foo="x, respond-async; y""#, false),
+        (#"foo="a\", respond-async""#, false),
+        ("foo; respond-async", false),
+        ("foo=respond-async", false),
+        ("return=minimal", false),
+        ("respond-asynchronously", false),
+        ("", false)
+    ])
+    func preference_applied_parsing(value: String, applied: Bool) {
+        #expect(RouterTransport.namesRespondAsync(value) == applied)
+    }
+
+    @Test("time running out after a handoff throws the handle and cancels nothing", arguments: [
+        Stub(200, body: #"{"request_id":"queue-1","status":"IN_PROGRESS"}"#),
+        // Polls that were being refused when time ran out must not lose the handle either.
+        Stub(503, headers: ["X-Comfy-Error-Type": "service_unavailable"])
+    ])
+    private func a_timeout_after_a_handoff_carries_the_handle(status: Stub) async throws {
+        let log = RequestLog()
+        installHandoffStub(
+            run: [Stub(202, headers: Self.preferenceApplied, body: Self.handoffBody)],
+            status: [status],
+            log: log
+        )
+        defer { TestURLProtocol.uninstall() }
+
+        let thrown = await capture {
+            try await makeModels().run(
+                Self.modelId, input: ["prompt": "a cat"], respondAsync: true, idempotencyKey: "key-1", timeout: 1
+            )
+        }
+
+        let handle = try #require(Self.detachedHandle(from: thrown), "got \(String(describing: thrown))")
+        #expect(handle.requestId == "queue-1")
+        #expect(handle.model == Self.modelId)
+        #expect(handle.queuePosition == 3)
+        #expect(handle.idempotencyKey == "key-1")
+        #expect(Self.reads(log, Self.statusPath) == 1)
+        Self.expectSubmittedOnce(log)
+
+        // And the handle works: it collects the same run once the queue has finished it.
+        // Released first: `install` blocks while another stub is held.
+        TestURLProtocol.uninstall()
+        installHandoffStub(run: [Stub(500)], log: RequestLog())
+        #expect(try await handle.result(timeout: 0).data == Data(Self.imageOutput.utf8))
+    }
+
+    @Test("a result download that times out after a handoff throws the handle too")
+    func a_result_fetch_timeout_carries_the_handle() async throws {
+        let log = RequestLog()
+        installHandoffStub(
+            run: [Stub(202, headers: Self.preferenceApplied, body: Self.handoffBody)], result: nil, log: log
+        )
+        defer { TestURLProtocol.uninstall() }
+
+        let thrown = await capture {
+            try await makeModels().run(Self.modelId, input: ["prompt": "a cat"], respondAsync: true, timeout: 5)
+        }
+
+        #expect(Self.detachedHandle(from: thrown)?.requestId == "queue-1")
+        // The floor, not the 5 s the caller gave the call.
+        let fetch = try #require(log.entries.last { $0.url?.path == Self.resultPath })
+        #expect(fetch.timeoutInterval > 50)
+        Self.expectSubmittedOnce(log)
+    }
+
+    @Test("a result download that drops or is answered 5xx after a handoff throws the handle", arguments: [
+        URLError.Code.networkConnectionLost, .notConnectedToInternet, nil
+    ])
+    func a_transient_result_fetch_failure_carries_the_handle(failure: URLError.Code?) async throws {
+        let log = RequestLog()
+        installHandoffStub(
+            run: [Stub(202, headers: Self.preferenceApplied, body: Self.handoffBody)],
+            result: failure == nil ? Stub(500, body: "{}") : nil,
+            resultFailure: failure ?? .timedOut,
+            log: log
+        )
+        defer { TestURLProtocol.uninstall() }
+
+        let thrown = await capture {
+            try await makeModels().run(Self.modelId, input: ["prompt": "a cat"], respondAsync: true, timeout: 5)
+        }
+
+        #expect(Self.detachedHandle(from: thrown)?.requestId == "queue-1", "got \(String(describing: thrown))")
+        Self.expectSubmittedOnce(log)
+    }
+
+    @Test("a result that is permanently gone is thrown typed, not as a handle to try again")
+    func an_expired_result_is_thrown_typed() async throws {
+        let log = RequestLog()
+        installHandoffStub(
+            run: [Stub(202, headers: Self.preferenceApplied, body: Self.handoffBody)],
+            result: Stub(410, headers: ["X-Comfy-Error-Type": "result_expired"], body: "{}"),
+            log: log
+        )
+        defer { TestURLProtocol.uninstall() }
+
+        let thrown = await capture {
+            try await makeModels().run(
+                Self.modelId, input: ["prompt": "a cat"], respondAsync: true, idempotencyKey: "key-1", timeout: 5
+            )
+        }
+
+        let routerError = try #require(thrown.flatMap(Self.routerError(from:)))
+        #expect(routerError.errorType == .resultExpired)
+        #expect(routerError.idempotencyKey == "key-1")
+        Self.expectSubmittedOnce(log)
+    }
+
+    @Test("a budget the POST already spent still looks at the queue once and collects a finished run")
+    func a_spent_budget_still_collects_a_finished_run() async throws {
+        let log = RequestLog()
+        installHandoffStub(run: [Stub(500)], log: log)
+        defer { TestURLProtocol.uninstall() }
+
+        let session = TestURLProtocol.makeStubSession()
+        let transport = RouterTransport(
+            session: session,
+            baseURL: RouterModels.defaultBaseURL,
+            transport: Transport(session: session, baseURL: Self.cloudBaseURL, credential: .apiKey(Self.apiKey))
+        )
+        let handoff = try #require(RouterTransport.runHandoff(
+            headers: Self.preferenceApplied, body: Data(Self.handoffBody.utf8)
+        ))
+        let result = try await transport.followHandoff(
+            handoff,
+            path: try RouterTransport.parseModelId(Self.modelId),
+            model: Self.modelId,
+            idempotencyKey: "key-1",
+            deadline: ContinuousClock.now.advanced(by: .seconds(-1))
+        )
+
+        #expect(result.handedOff)
+        #expect(log.entries.map { $0.url?.path } == [Self.statusPath, Self.resultPath])
+    }
+
+    @Test("a deadline that lands after the 202 was read, but before it was returned, keeps the handoff", arguments: [true, false])
+    func a_deadline_winning_over_a_recognized_handoff_keeps_it(finished: Bool) async throws {
+        let log = RequestLog()
+        installHandoffStub(
+            run: [Stub(202, headers: Self.preferenceApplied, body: Self.handoffBody)],
+            status: [Stub(200, body: #"{"request_id":"queue-1","status":"\#(finished ? "COMPLETED" : "IN_PROGRESS")"}"#)],
+            log: log
+        )
+        defer { TestURLProtocol.uninstall() }
+
+        let recognized = Counter()
+        let session = TestURLProtocol.makeStubSession()
+        let transport = RouterTransport(
+            session: session,
+            baseURL: RouterModels.defaultBaseURL,
+            transport: Transport(session: session, baseURL: Self.cloudBaseURL, credential: .apiKey(Self.apiKey)),
+            // Holds the answer until the race cancels it, so the timer always wins.
+            handoffRecognized: {
+                recognized.increment()
+                try? await Task.sleep(for: .seconds(60))
+            }
+        )
+        func run() async throws -> RouterRunResult {
+            try await transport.run(
+                path: RouterTransport.parseModelId(Self.modelId),
+                model: Self.modelId,
+                body: Data("{}".utf8),
+                respondAsync: true,
+                idempotencyKey: "key-1",
+                timeout: 1
+            )
+        }
+
+        if finished {
+            let result = try await run()
+            #expect(result.handedOff)
+            #expect(result.data == Data(Self.imageOutput.utf8))
+        } else {
+            let thrown = await capture { try await run() }
+            let handle = try #require(Self.detachedHandle(from: thrown), "got \(String(describing: thrown))")
+            #expect(handle.requestId == "queue-1")
+            #expect(handle.idempotencyKey == "key-1")
+        }
+        #expect(recognized.value == 1)
+        #expect(Self.reads(log, Self.statusPath) == 1)
+        Self.expectSubmittedOnce(log)
+    }
+
+    @Test("a 401 while polling refreshes and re-polls without re-sending the POST")
+    func a_401_while_polling_does_not_repost() async throws {
+        let log = RequestLog()
+        let refreshCount = Counter()
+        let tokenBox = TokenBox("stale-access-token")
+
+        TestURLProtocol.install { request in
+            let status: Int
+            var headers = ["Content-Type": "application/json"]
+            let body: String
+            if request.url?.path == "/oauth/token" {
+                refreshCount.increment()
+                (status, body) = (200, #"{"access_token":"fresh-access-token","refresh_token":"r","expires_in":900}"#)
+            } else {
+                log.record(request)
+                if request.httpMethod == "POST" {
+                    headers["Preference-Applied"] = "respond-async"
+                    (status, body) = (202, Self.handoffBody)
+                } else if request.value(forHTTPHeaderField: "Authorization") != "Bearer fresh-access-token" {
+                    headers["X-Comfy-Error-Type"] = "unauthorized"
+                    (status, body) = (401, #"{"detail":"unauthorized"}"#)
+                } else if request.url?.path == Self.statusPath {
+                    (status, body) = (200, #"{"request_id":"queue-1","status":"COMPLETED"}"#)
+                } else {
+                    (status, body) = (200, Self.imageOutput)
+                }
+            }
+            let response = HTTPURLResponse(
+                url: request.url!, statusCode: status, httpVersion: "HTTP/1.1", headerFields: headers
+            )!
+            return (response, Data(body.utf8))
+        }
+        defer { TestURLProtocol.uninstall() }
+
+        let result = try await makeModels(credential: .oauthRefreshable(
+            tokenProvider: { tokenBox.value },
+            refreshProvider: { "current-refresh-token" },
+            tokenStore: { tokenBox.set($0.accessToken) },
+            expiryProvider: { Date().addingTimeInterval(3600) }
+        )).run(Self.modelId, input: ["prompt": "a cat"], respondAsync: true, timeout: 30)
+
+        #expect(result.handedOff)
+        #expect(refreshCount.value == 1)
+        #expect(Self.reads(log, Self.statusPath) == 2)
+        Self.expectSubmittedOnce(log)
     }
 
     // MARK: - Helpers

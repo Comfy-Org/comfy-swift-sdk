@@ -58,6 +58,16 @@ public struct RouterRunResult: Sendable {
     /// Router produced by actually dispatching the provider.
     public let replayed: Bool
 
+    /// Whether Router handed this run to its queue and the SDK polled for the output, rather than
+    /// the output arriving on the run request itself. See `respondAsync` on
+    /// ``RouterModels/run(_:input:idempotencyKey:timeout:)``.
+    ///
+    /// When `true`, ``requestId`` and ``replayed`` still describe the run request, not the fetch
+    /// that collected the output. Always `false` on a result from
+    /// ``RouterModels/subscribe(_:input:onQueueUpdate:timeout:idempotencyKey:)`` or a
+    /// ``RouterRequestHandle``, where using the queue was the caller's own choice.
+    public let handedOff: Bool
+
     /// Decodes ``data`` into a `Decodable` type of your own.
     ///
     /// - Parameters:
@@ -93,6 +103,7 @@ extension RouterRunResult: CustomStringConvertible, CustomDebugStringConvertible
         var parts = ["RouterRunResult(bytes: \(data.count)"]
         if let requestId { parts.append("requestId: \(requestId)") }
         if replayed { parts.append("replayed") }
+        if handedOff { parts.append("handedOff") }
         return parts.joined(separator: ", ") + ")"
     }
 
@@ -170,8 +181,8 @@ public struct RouterModels: Sendable {
 
     /// Runs a Comfy Router model and returns its output.
     ///
-    /// One `POST` is held open until the model answers — there is no queue to poll and no
-    /// handle to reattach to. The call is made under an `Idempotency-Key`, which is what makes
+    /// One `POST` is held open until the model answers, unless you opt in to `respondAsync` (see
+    /// *Letting Router queue a long run* below). The call is made under an `Idempotency-Key`, which is what makes
     /// re-running it safe: **a key is charged at most once**, and a re-run under the same key
     /// is answered from that key's record (``RouterRunResult/replayed`` is then `true`) or,
     /// while the original generation is still in flight, collects that generation rather than
@@ -204,6 +215,39 @@ public struct RouterModels: Sendable {
     /// without reproducing all three is a *different* request under the same key and is refused
     /// `409` with ``RouterErrorType/invalidInput``, with the key consumed and the possibly
     /// charged generation left uncollectable. Persist them alongside the key.
+    ///
+    /// ### Letting Router queue a long run
+    ///
+    /// With `respondAsync: true` the SDK sends `Prefer: respond-async`. Router may then hand the
+    /// run to its queue instead of holding the connection, and this call polls until the output
+    /// is ready and returns it as usual, with ``RouterRunResult/handedOff`` set. It is a request,
+    /// not a guarantee: where Router does not queue the run, the answer arrives on the connection
+    /// as it always has. The run is submitted once either way.
+    ///
+    /// **`timeout` still bounds the whole call, polling included** — unlike the Python SDK, which
+    /// polls an opted-in run without a limit. Raise it for a model that can outlast
+    /// ``defaultTimeout``. The queue is always read at least once, and downloading a finished
+    /// output gets at least 60 seconds, so that leg can overrun `timeout`. If time runs out after
+    /// the handoff, nothing is cancelled, and the error carries the handle to collect with later:
+    ///
+    /// ```swift
+    /// do {
+    ///     result = try await client.models.run(model, input: input, respondAsync: true)
+    /// } catch ComfyError.unknown(let underlying as RouterRequestDetached) {
+    ///     save(underlying.handle.requestId)   // underlying.handle.result() collects it
+    /// }
+    /// ```
+    ///
+    /// Re-running under the key of a run that was handed off collects that same run, whether or
+    /// not the re-run opts in, so a call that did not opt in can also be answered from the queue.
+    ///
+    /// **The key, or the handle, finds the run; it does not guarantee the output is still there.**
+    /// Router keeps a queued result for a limited time, and for a workspace with zero data
+    /// retention removes it shortly after the first download. If the app is interrupted after
+    /// that download but before it saved the output, a re-run under the key or
+    /// ``RouterRequestHandle/result(timeout:)`` can throw ``ComfyError/router(_:)`` with
+    /// ``RouterErrorType/resultExpired``. That is permanent, so save the output as soon as this
+    /// call returns.
     ///
     /// - Parameters:
     ///   - model: The canonical model ID, exactly two `/`-separated segments —
@@ -241,14 +285,19 @@ public struct RouterModels: Sendable {
     ///     failure is refused rather than retried. Note that the match is on the exact literal
     ///     `"false"` — `"False"`, `"0"` and `"no"` all leave fallback ON. Bounded and rejected
     ///     empty on the same terms as ``modelProvider``.
+    ///   - respondAsync: Whether Router may hand this run to its queue, which the SDK then polls
+    ///     for you. `false` (the default) sends no `Prefer` header. See *Letting Router queue a
+    ///     long run* above.
     ///   - idempotencyKey: The key to run under. Defaults to a freshly minted lowercase UUID,
     ///     minted once per call and reused across every internal re-send. Keys are scoped to
     ///     the **workspace** your credential carries, not to you, so supply one that is unique
     ///     across that whole workspace. A supplied key must be 1–255 printable ASCII
     ///     characters with no spaces — the shape a UUID already has — and is rejected before
     ///     anything is sent otherwise.
-    ///   - timeout: Bound on the whole call, including any collect waits and any re-send after
-    ///     a credential refresh: an attempt is given what is *left* of it, not a fresh copy.
+    ///   - timeout: Bound on the whole call, including any collect waits, any re-send after a
+    ///     credential refresh, and any polling of a run Router queued: an attempt is given what
+    ///     is *left* of it, not a fresh copy. Once Router has queued the run, the call can overrun
+    ///     it and reports it differently: see *Letting Router queue a long run* above.
     ///     Measured on a monotonic clock, so a system clock adjustment mid-run neither extends
     ///     nor truncates it. It is a hard stop rather than an idle timeout — when it elapses
     ///     the in-flight request is cancelled and ``ComfyError/timeout`` is thrown, even if the
@@ -274,7 +323,9 @@ public struct RouterModels: Sendable {
     ///     `.other("invalid_router_base_url")` when the client's `routerBaseURL` is not an
     ///     `https` URL with a host, no userinfo, and no query or fragment — all thrown before
     ///     any request is sent.
-    ///   - ``ComfyError/unknown(underlying:)`` when `input` is not JSON-serialisable.
+    ///   - ``ComfyError/unknown(underlying:)`` when `input` is not JSON-serialisable, or wrapping
+    ///     a ``RouterRequestDetached`` when, after Router queued the run, `timeout` elapsed or
+    ///     the finished output could not be downloaded (a dropped connection or a `5xx`).
     ///   - ``ComfyError/authInvalid`` / ``ComfyError/authExpired`` when the credential is
     ///     refused (an OAuth client refreshes once and retries under the same key first).
     ///   - ``ComfyError/offline``, ``ComfyError/timeout``, ``ComfyError/network(underlying:)``
@@ -282,8 +333,7 @@ public struct RouterModels: Sendable {
     ///     cancelled. For all four the run's outcome is **unknown** — it may have completed and
     ///     been charged — so collect it by calling again with the same `idempotencyKey:` rather
     ///     than treating it as a failure. That is true of the `timeout` above in particular:
-    ///     hanging up on the socket is not a server-side cancel, Router has no endpoint for
-    ///     one, and the generation the key names may keep running and be charged. That
+    ///     hanging up on the socket is not a server-side cancel, and the generation the key names may keep running and be charged. That
     ///     recovery needs a key you supplied and kept: a defaulted key is minted inside this
     ///     call and is not carried on the thrown error, so there is nothing to re-send it
     ///     under. See *Collecting after the app was suspended*
@@ -294,6 +344,7 @@ public struct RouterModels: Sendable {
         modelProvider: String? = nil,
         strictMode: Bool? = nil,
         fallbackProvider: String? = nil,
+        respondAsync: Bool = false,
         idempotencyKey: String? = nil,
         timeout: TimeInterval = RouterModels.defaultTimeout
     ) async throws -> RouterRunResult {
@@ -322,8 +373,10 @@ public struct RouterModels: Sendable {
 
         return try await transport.run(
             path: path,
+            model: model,
             body: body,
             query: query,
+            respondAsync: respondAsync,
             idempotencyKey: key,
             timeout: timeout
         )

@@ -10,6 +10,9 @@ import Foundation
 /// two it declares `Retry-After` on), plus a `429` that some intermediary chose to give the
 /// header, and throws for everything else.
 ///
+/// The one answer that does end in polling is a `202` handing the run to Router's queue. The
+/// loop returns it, and `RouterRunHandoff.swift` follows it with the queue's own reads.
+///
 /// Credential injection, the proactive OAuth refresh, the refresh-on-401 retry, and the
 /// transport-error taxonomy are all borrowed from ``Transport`` rather than reimplemented —
 /// see `applyAuth(to:)`, `withAuthRetry(perform:)` and `translate(_:)` there. A second copy
@@ -51,6 +54,10 @@ internal actor RouterTransport {
     /// testable: the contract's `Retry-After` minimum is 1 second, so exercising the real 32
     /// would cost 32 seconds of sleeping in the suite.
     internal let maximumAttempts: Int
+
+    /// Awaited between recording a handoff and returning it, so a test can let the deadline win
+    /// there. `nil` in production.
+    private let handoffRecognized: (@Sendable () async -> Void)?
 
     /// Refuses every redirect on the run route. Stateless, so one shared instance serves every
     /// attempt.
@@ -120,12 +127,14 @@ internal actor RouterTransport {
         session: URLSession,
         baseURL: URL,
         transport: Transport,
-        maximumAttempts: Int = RouterTransport.defaultMaximumAttempts
+        maximumAttempts: Int = RouterTransport.defaultMaximumAttempts,
+        handoffRecognized: (@Sendable () async -> Void)? = nil
     ) {
         self.session = session
         self.baseURL = baseURL
         self.transport = transport
         self.maximumAttempts = maximumAttempts
+        self.handoffRecognized = handoffRecognized
     }
 
     // MARK: - Model ID
@@ -407,19 +416,24 @@ internal actor RouterTransport {
     ///
     /// - Parameters:
     ///   - path: The already-validated, already-encoded model ID segments.
+    ///   - model: The model ID as the caller wrote it, for the handle a handed-off run may
+    ///     leave behind.
     ///   - body: The serialised input. The same bytes are sent on every attempt.
     ///   - query: The run route's optional query items — `model_provider`, `strict_mode`,
     ///     `fallback_provider` — already reduced to only the ones the caller set. Fixed once
     ///     here and reused on every attempt, exactly like `body`: a re-send under one key must
     ///     be the same logical request, and the query is part of that request. Defaulted empty
     ///     so an internal caller that names none posts to the bare route.
+    ///   - respondAsync: Whether every attempt sends `Prefer: respond-async`.
     ///   - idempotencyKey: Minted once per `run` call by the caller, never per attempt.
     ///   - timeout: The caller's whole-call budget. Spent from once, as a deadline — never
     ///     handed to an individual attempt as a fresh copy of itself.
     internal func run(
         path: ModelPath,
+        model: String,
         body: Data,
         query: [URLQueryItem] = [],
+        respondAsync: Bool = false,
         idempotencyKey: String,
         timeout: TimeInterval
     ) async throws -> RouterRunResult {
@@ -471,16 +485,42 @@ internal actor RouterTransport {
         // through the loop and has to spend the same budget. The shared helper is left with
         // no deadline of its own so the ComfyUI workflow surface keeps using it unchanged —
         // see `withWallClockDeadline` for the one await this placement cannot pre-empt.
-        return try await Self.withWallClockDeadline(deadline) {
-            try await self.transport.withAuthRetry {
-                try await self.collect(
-                    url: url,
-                    body: body,
-                    idempotencyKey: idempotencyKey,
-                    deadline: deadline,
-                    attempts: attempts
-                )
+        let answer: RunAnswer
+        do {
+            answer = try await Self.withWallClockDeadline(deadline) {
+                try await self.transport.withAuthRetry {
+                    try await self.collect(
+                        url: url,
+                        body: body,
+                        respondAsync: respondAsync,
+                        idempotencyKey: idempotencyKey,
+                        deadline: deadline,
+                        attempts: attempts
+                    )
+                }
             }
+        } catch ComfyError.timeout {
+            // The race keeps only its first outcome, so a deadline that lands just after the
+            // `202` was read discards the answer. The queue has the run by then, and its id may
+            // be all the caller can collect it with, so the handoff is taken from `attempts`.
+            guard let handoff = attempts.handoff else { throw ComfyError.timeout }
+            answer = .handedOff(handoff)
+        }
+
+        switch answer {
+        case .finished(let result):
+            return result
+        case .handedOff(let handoff):
+            // Out here, past both wrappers. Inside `withAuthRetry` a `401` on a poll would
+            // re-send the billable `POST`; inside the race, an elapsed deadline would discard
+            // the queue's request id along with the work.
+            return try await followHandoff(
+                handoff,
+                path: path,
+                model: model,
+                idempotencyKey: idempotencyKey,
+                deadline: deadline
+            )
         }
     }
 
@@ -581,10 +621,11 @@ internal actor RouterTransport {
     private func collect(
         url: URL,
         body: Data,
+        respondAsync: Bool,
         idempotencyKey: String,
         deadline: ContinuousClock.Instant,
         attempts: AttemptCounter
-    ) async throws -> RouterRunResult {
+    ) async throws -> RunAnswer {
         while true {
             // `Task.checkCancellation` throws `CancellationError`, which is not a `ComfyError`
             // and would surface as `.unknown` — so every cancellation point in this loop is
@@ -620,6 +661,9 @@ internal actor RouterTransport {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue("application/json", forHTTPHeaderField: "Accept")
             request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key")
+            if respondAsync {
+                request.setValue(Self.respondAsyncPreference, forHTTPHeaderField: "Prefer")
+            }
             request.httpBody = body
             // The session default is 60s of idle time, which would cut a silent hold long
             // before the server's own deadline. Set per request rather than on the session:
@@ -675,22 +719,31 @@ internal actor RouterTransport {
             }
             let headers = Self.headerFields(of: http)
 
-            // `200` exactly, not the whole `2xx` class. The run route is synchronous and the
-            // contract declares ONE success: a `200` whose body is the model's finished output.
-            // A `202`/`204`/`206` from a changed or misconfigured Router means something other
+            // `200` exactly, not the whole `2xx` class. The contract declares ONE finished
+            // answer: a `200` whose body is the model's output. A `204`/`206` from a changed or
+            // misconfigured Router, or a `202` that is not a handoff, means something other
             // than "this run is done", and accepting it here would hand the caller a
             // `RouterRunResult` with `.null` output and no way to tell that from a model that
             // genuinely returned nothing. Anything else falls through to the mapping below and
             // surfaces as an error the caller can see.
             if http.statusCode == 200 {
                 let metadata = RouterErrorMapping.successMetadata(headers: headers)
-                return RouterRunResult(
+                return .finished(RouterRunResult(
                     data: data,
                     output: Self.output(from: data),
                     requestId: metadata.requestId,
                     idempotencyKey: idempotencyKey,
-                    replayed: metadata.replayed
-                )
+                    replayed: metadata.replayed,
+                    handedOff: false
+                ))
+            }
+
+            // A `202` that is not a handoff, or names no usable queue id, falls through to the
+            // mapping: its `RouterError` carries the key the caller recovers under.
+            if http.statusCode == 202, let handoff = Self.runHandoff(headers: headers, body: data) {
+                attempts.handoff = handoff
+                await handoffRecognized?()
+                return .handedOff(handoff)
             }
 
             // A 401 that names no bucket, or names `unauthorized`, is the credential being
@@ -1102,6 +1155,10 @@ internal final class AttemptCounter {
     /// been read yet in this pass — the run can still fail with an error naming the
     /// `Idempotency-Key`, leaving the generation collectable, rather than a bare `.timeout`.
     internal var lastRouterError: RouterError?
+
+    /// The queue handoff a `202` described, recorded as soon as it is read so that it survives
+    /// the deadline winning the race against the answer that carries it.
+    internal var handoff: RouterTransport.RunHandoff?
 
     internal init() {}
 }

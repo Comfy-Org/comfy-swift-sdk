@@ -291,7 +291,7 @@ with one of these identifiers, and does not retry:
 
 ## Comfy Router — `client.models.run`
 
-A second, separate surface on the same client: [Comfy Router](https://api.comfy.org) runs a **partner model by its canonical `{provider}/{model}` ID** over one synchronous request. There is no graph, no queue, and no event stream — the request body is the model's own native JSON input, the response is its own native JSON output, and Comfy re-envelopes neither.
+A second, separate surface on the same client: [Comfy Router](https://api.comfy.org) runs a **partner model by its canonical `{provider}/{model}` ID** over one synchronous request. There is no graph and no event stream, and no queue unless you opt in to `respondAsync:` below — the request body is the model's own native JSON input, the response is its own native JSON output, and Comfy re-envelopes neither.
 
 ```swift
 import Foundation
@@ -319,6 +319,24 @@ print("Image URL:", result.output["images"][0]["url"].stringValue ?? "")
 The SDK re-sends under the same key by itself for the two answers the contract says a re-send collects, each only when the response carried a `Retry-After` and what is left of your `timeout` covers both that wait and a short budget for the re-send to answer in: a `409 concurrency_limit_exceeded` and a `504 deadline_exceeded`. When the wait would fit but leave too little behind it, the `RouterError` already in hand is thrown instead — it names the request id and the key, so you know the generation is still collectable, which a bare client-side timeout would not tell you. A `429` that carries a `Retry-After`, as Router sends on `rate_limited`, is waited out and re-sent under the same budget rule; a `429` without one is thrown straight away. It never re-sends after a transport failure or a client-side timeout — that outcome is unknown, and re-sending blind is your call to make, not the SDK's.
 
 **The 660-second default.** `RouterModels.defaultTimeout` is 660 s, deliberately a minute *above* Router's own 10-minute server deadline. A shorter client bound would give up first, turning the `504 deadline_exceeded` the server was about to send — which the collect loop handles — into a client-side timeout whose outcome nobody knows. The value is set on the request, not the session: `URLSession`'s 60-second idle default would otherwise cut a silent hold long before the model answered. It is spent from once, as a deadline — a re-send after a collect wait or a credential refresh inherits what is left of the budget rather than restarting it — and that deadline is measured on a **monotonic clock**, so an NTP correction mid-run neither extends your bound nor aborts a healthy generation. `timeout` must be between 1 second and 24 hours; a sub-second budget is refused outright rather than spent on one request too short to answer in.
+
+**Letting Router queue a long run (`respondAsync:`).** Pass `respondAsync: true` and the SDK sends `Prefer: respond-async`, which lets Router hand the run to its queue instead of holding the connection open. When it does, `run` polls the queue for you and returns the same `RouterRunResult`, with `result.handedOff == true`; `requestId` and `replayed` still describe the run request. It is a request, not a guarantee: where Router does not queue the run, you get the ordinary answer on the connection. Either way the run is submitted once, and without the option no `Prefer` header is sent.
+
+```swift
+do {
+    let result = try await client.models.run(
+        "bfl/flux-2-pro", input: ["prompt": "a cat"], respondAsync: true, timeout: 1800
+    )
+    print("Image URL:", result.output["images"][0]["url"].stringValue ?? "")
+} catch ComfyError.unknown(let underlying as RouterRequestDetached) {
+    // Time ran out after the handoff, or the finished output failed to download. Collect it later.
+    myDatabase.save(model: underlying.handle.model, requestId: underlying.handle.requestId)
+}
+```
+
+`timeout:` bounds the whole call here too, polling included, where the Python SDK polls an opted-in run without a limit; raise it for a model that can outlast the default. The queue is always read at least once, and downloading a finished output gets at least 60 seconds even if that overruns `timeout:`. Nothing is cancelled when time runs out; call `underlying.handle.cancel()` if you want that. Re-running under the key of a run that was handed off collects that same run, whether or not the re-run passes `respondAsync:`.
+
+The key, or the handle, finds the run; it does not guarantee the output is still there. Router keeps a queued result for a limited time, and for a workspace with zero data retention removes it shortly after the first download. An app interrupted after that download but before saving the output can get a permanent `resultExpired` (`410`) when it collects again, so save the output as soon as `run` returns.
 
 **On iOS, persist the key before you await.** The SDK's session is a foreground default session, and iOS does not keep one alive across app suspension — a run that was in flight when the app suspended is not resumed for you. Pass your own `idempotencyKey:` so you hold it up front, persist it, and on relaunch call `run(..., idempotencyKey:)` again with that same key to collect the replay. Wrapping the call in `beginBackgroundTask(expirationHandler:)` buys the OS grace period for short runs; it is not a substitute for persisting the key.
 
@@ -353,7 +371,7 @@ The SDK keeps no cache of either. Both calls use the same credential, host and `
 
 ## Comfy Router — queued delivery (`submit` / `subscribe` / `handle`)
 
-`run` holds one connection open until the model answers. **Queued delivery** is the other mode: Router accepts the request, hands back a `request_id`, and you poll for it. The whole point is that the request outlives the connection — a dropped network, a backgrounded app, a relaunch. Same three methods, same semantics, as the [Python](https://github.com/Comfy-Org/comfy-python-sdk) and [TypeScript](https://github.com/Comfy-Org/comfy-typescript-sdk) SDKs.
+`run` holds one connection open until the model answers, unless you opt in to `respondAsync:`. **Queued delivery** is the other mode: Router accepts the request, hands back a `request_id`, and you poll for it. The whole point is that the request outlives the connection — a dropped network, a backgrounded app, a relaunch. Same three methods, same semantics, as the [Python](https://github.com/Comfy-Org/comfy-python-sdk) and [TypeScript](https://github.com/Comfy-Org/comfy-typescript-sdk) SDKs.
 
 There is **no client-side flag**. The gate is server-side: outside the preview, Router answers `403 not_enabled` and the SDK throws `ComfyError.router` with `errorType == .notEnabled`.
 
