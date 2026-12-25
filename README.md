@@ -177,8 +177,8 @@ progress stays with the sign-in it started under: if it gets a `401` and finds a
 `ComfyError.cancelled` rather than being sent again as the new one, even for the same user. A workflow
 submit and its image uploads count as one request here. A `subscribe`, or a run handed to the queue,
 does not: each of its requests uses the sign-in stored when it is sent. If one of them gets a `401`
-after a new sign-in, or `store` cannot be read, once Router has queued the request, the wait stops, the request is left running, and
-you get its handle: `subscribeDetaching` returns it, while `subscribe` and `run` throw a
+after a new sign-in, or `store` cannot be read, or a token refresh gets an unusable response,
+once Router has queued the request, the wait stops, the request is left running, and you get its handle: `subscribeDetaching` returns it, while `subscribe` and `run` throw a
 `RouterRequestDetached` carrying it (inside `ComfyError.unknown`).
 
 Sign-ins are told apart by the `fam` claim in the access token. If either token has no readable `fam`,
@@ -493,7 +493,7 @@ When the wait times out, the SDK makes one cancellation attempt. `subscribe` thr
 
 Cancelling the calling `Task` still sends one best-effort cancellation and throws `ComfyError.cancelled`. Use `submit` to save the request handle before waiting if you need to recover it in that case.
 
-If a poll or the result fetch gets a `401` after a new sign-in, or the stored token cannot be read, the queued request is left running. `subscribeDetaching` returns the original handle, and `subscribe` throws `ComfyError.unknown` wrapping a `RouterRequestDetached` with it. Collecting through the handle uses the sign-in stored at that point, which Router may refuse if it is a different user. Later polls just use the new sign-in, so the wait may instead carry on or fail with another error; don't rely on this to detect a new sign-in.
+If a poll or the result fetch gets a `401` after a new sign-in, or the stored token cannot be read, or a token refresh gets an unusable response, the queued request is left running. `subscribeDetaching` returns the original handle, and `subscribe` throws `ComfyError.unknown` wrapping a `RouterRequestDetached` with it. Collecting through the handle uses the sign-in stored at that point, which Router may refuse if it is a different user. Later polls just use the new sign-in, so the wait may instead carry on or fail with another error; don't rely on this to detect a new sign-in.
 
 A budget that ran out while the *polls themselves* were failing is the one case that does not cancel: it throws the poll failure rather than `ComfyError.timeout`, and asking the server to abandon a generation that is probably fine, over a link that is evidently down, is not cleanup worth doing. Call `handle.cancel()` yourself if you want it.
 

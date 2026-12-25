@@ -650,14 +650,21 @@ struct SignInScopeTests {
         #expect(sends.events == (stopped == "status" ? ["POST", "GET"] : ["POST", "GET", "GET"]))
     }
 
+    /// `path` is the queue read that gets the `401`.
     @Test(
-        "a store that cannot be read while a request is queued hands back its handle",
-        arguments: ["run", "subscribe", "subscribeDetaching"], ["status", "result"]
+        "a store or refresh failure while a request is queued hands back its handle",
+        arguments: ["run", "subscribe", "subscribeDetaching"],
+        [("status", true), ("result", true), ("status", false), ("result", false)]
     )
-    func queued_request_keeps_handle_when_store_is_unreadable(call: String, path stopped: String) async throws {
+    func queued_request_keeps_handle_on_local_failure(
+        call: String, failure: (path: String, storeFails: Bool)
+    ) async throws {
+        let stopped = failure.path
         let sends = EventLog()
         let store = Store(Self.stored("A"))
         TestURLProtocol.install { request in
+            // With a readable store, the `401` leads to a refresh whose answer cannot be decoded.
+            if Self.isRefresh(request) { return Self.respond(request, 200) }
             let path = request.url?.path ?? ""
             sends.record(request.httpMethod ?? "")
             if request.httpMethod == "POST" {
@@ -670,7 +677,7 @@ struct SignInScopeTests {
             if stopped == "result", path.hasSuffix("/status") {
                 return Self.respond(request, 200, #"{"request_id":"req-1","status":"COMPLETED"}"#)
             }
-            store.makeUnreadable()
+            if failure.storeFails { store.makeUnreadable() }
             return Self.respond(request, 401)
         }
         defer { TestURLProtocol.uninstall() }
@@ -685,23 +692,95 @@ struct SignInScopeTests {
         ).models
         let input = ["prompt": "a cat"]
         var handle: RouterRequestHandle?
-        do {
-            switch call {
-            case "run":
-                _ = try await models.run("bfl/flux-2-pro", input: input, respondAsync: true, timeout: 30)
-            case "subscribe":
-                _ = try await models.subscribe("bfl/flux-2-pro", input: input, timeout: 30)
-            default:
-                if case .detached(let detached) = try await models.subscribeDetaching(
-                    "bfl/flux-2-pro", input: input, timeout: 30
-                ) { handle = detached }
+        if call == "subscribeDetaching" {
+            // Outside the `catch` below: this one must return the handle, not throw it.
+            if case .detached(let detached) = try await models.subscribeDetaching(
+                "bfl/flux-2-pro", input: input, timeout: 30
+            ) { handle = detached }
+        } else {
+            do {
+                if call == "run" {
+                    _ = try await models.run("bfl/flux-2-pro", input: input, respondAsync: true, timeout: 30)
+                } else {
+                    _ = try await models.subscribe("bfl/flux-2-pro", input: input, timeout: 30)
+                }
+            } catch ComfyError.unknown(let underlying as RouterRequestDetached) {
+                handle = underlying.handle
             }
-        } catch ComfyError.unknown(let underlying as RouterRequestDetached) {
-            handle = underlying.handle
         }
         #expect(handle?.requestId == "req-1")
         #expect(handle?.idempotencyKey != nil)
         #expect(sends.events == (stopped == "status" ? ["POST", "GET"] : ["POST", "GET", "GET"]))
+    }
+
+    /// The caller is cancelled while the store is being read, and that read then fails.
+    @Test(
+        "cancelling a queued call whose store read then fails throws .cancelled",
+        arguments: ["run", "subscribe", "subscribeDetaching"]
+    )
+    func cancelled_during_failing_store_read(call: String) async throws {
+        let sends = EventLog()
+        let unauthorized = Flag()
+        let failedOnce = Flag()
+        let reading = Latch()
+        let release = Latch()
+        TestURLProtocol.install { request in
+            sends.record("\(request.httpMethod ?? "") \(request.url?.lastPathComponent ?? "")")
+            if request.httpMethod == "POST" {
+                let response = HTTPURLResponse(
+                    url: request.url!, statusCode: call == "run" ? 202 : 201, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json", "Preference-Applied": "respond-async"]
+                )!
+                return (response, Data(#"{"request_id":"req-1","status":"IN_QUEUE"}"#.utf8))
+            }
+            if request.httpMethod == "GET" {
+                unauthorized.set()
+                return Self.respond(request, 401)
+            }
+            return Self.respond(request, 202, #"{"status":"CANCELLATION_REQUESTED"}"#)
+        }
+        defer { TestURLProtocol.uninstall() }
+
+        let models = ComfyCloudClient(
+            credential: .oauthRefreshable(
+                tokenProvider: {
+                    // Only the read that follows the `401` fails, so the queue cancel can be sent.
+                    if unauthorized.isSet, !failedOnce.isSet {
+                        failedOnce.set()
+                        reading.signal()
+                        await release.wait()
+                        throw ComfyError.unknown(underlying: CocoaError(.fileReadUnknown))
+                    }
+                    return Self.token("A")
+                },
+                refreshProvider: { throw ComfyError.authExpired },
+                tokenStore: { _ in },
+                expiryProvider: { Date().addingTimeInterval(900) }
+            ),
+            config: .comfyIOSRouter,
+            projectId: nil,
+            session: TestURLProtocol.makeStubSession()
+        ).models
+        let task = Task {
+            await Self.outcome {
+                let input = ["prompt": "a cat"]
+                switch call {
+                case "run":
+                    _ = try await models.run("bfl/flux-2-pro", input: input, respondAsync: true, timeout: 30)
+                case "subscribe":
+                    _ = try await models.subscribe("bfl/flux-2-pro", input: input, timeout: 30)
+                default:
+                    _ = try await models.subscribeDetaching("bfl/flux-2-pro", input: input, timeout: 30)
+                }
+            }
+        }
+        await reading.wait()
+        task.cancel()
+        release.signal()
+
+        #expect(await task.value == "ComfyError.cancelled")
+        // `run` never cancels on the server. The other two do, once.
+        #expect(sends.events.filter { $0 == "PUT cancel" }.count == (call == "run" ? 0 : 1))
     }
 
     // MARK: - Reading the stored sign-in

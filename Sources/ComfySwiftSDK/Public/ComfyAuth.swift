@@ -77,6 +77,11 @@ public protocol ComfyTokenStore: Sendable {
     /// Called on every access-token read and refresh, so it must be cheap. A thrown error is
     /// surfaced to the caller of the SDK operation that triggered the read, except while waiting on a
     /// request Router has queued, where the caller gets that request's handle instead.
+    ///
+    /// Throw your storage's own error, not a ``ComfyError``. A ``ComfyError`` is not treated as a
+    /// store error but handled as the same error from the SDK would be, even while waiting on a queued
+    /// request. ``ComfyError/authExpired``, for example, reports the user as signed out, without the
+    /// handle, and ``ComfyError/timeout`` is retried like a poll that got no answer.
     func load() async throws -> ComfyStoredTokens?
 
     /// Persists a fresh token triple, replacing any previously stored tokens.

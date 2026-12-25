@@ -926,10 +926,12 @@ extension RouterTransport {
                 case .failure(let cancellationError):
                     throw ComfyError.unknown(underlying: RouterRequestDetached(handle: handle, cancellationError: cancellationError))
                 }
-            case .cancelled where Task.isCancelled:
+            case _ where Self.callerCancelled(error):
                 _ = await cancelAfterWait(path: path, encodedRequestId: acknowledgement.encodedRequestId)
-            // A new sign-in or a token store error stopped the wait. The caller has not walked away,
-            // so the generation is left running and the caller gets the handle that collects it.
+                throw ComfyError.cancelled
+            // A new sign-in, a token store error or an unusable refresh answer stopped the wait. The
+            // caller has not walked away, so the generation is left running and the caller gets the
+            // handle that collects it.
             case _ where Self.stoppedOnlyTheWait(error):
                 guard detachesOnTimeout else {
                     throw ComfyError.unknown(underlying: RouterRequestDetached(handle: handle, cancellationError: nil))
