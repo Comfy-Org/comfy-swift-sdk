@@ -36,14 +36,21 @@ internal actor Transport {
         self.projectId = projectId
     }
 
+    /// Refreshes the tokens once for every caller waiting at the same time.
+    ///
+    /// Cancelling a caller ends only that caller's wait, with ``ComfyError/cancelled``. The refresh
+    /// itself carries on: others may be waiting on it, and its rotated token must still be stored.
     private func performRefresh(
         refreshProvider: @escaping OAuthRefreshProvider,
         tokenStore: @escaping OAuthTokenStore
     ) async throws -> OAuthTokenResponse {
         if let existing = pendingRefreshTask {
-            return try await existing.value
+            return try await Self.outcome(of: existing)
         }
         let task = Task<OAuthTokenResponse, Error> {
+            // Cleared here and not by the caller, who may stop waiting first: a second refresh
+            // started meanwhile would spend the same refresh token twice.
+            defer { self.pendingRefreshTask = nil }
             let executor = OAuthTokenRefreshExecutor(session: self.session)
             let refreshToken = try await refreshProvider()
             let newTokens = try await executor.refresh(using: refreshToken, config: self.oauthConfig)
@@ -51,8 +58,14 @@ internal actor Transport {
             return newTokens
         }
         pendingRefreshTask = task
-        defer { pendingRefreshTask = nil }
-        return try await task.value
+        return try await Self.outcome(of: task)
+    }
+
+    /// `task.value`, except that cancelling the caller ends the wait. `Task.value` alone does not.
+    private static func outcome(of task: Task<OAuthTokenResponse, Error>) async throws -> OAuthTokenResponse {
+        let outcome = RouterRealtimeOneShot<OAuthTokenResponse>()
+        Task { outcome.settle(await task.result) }
+        return try await outcome.value()
     }
 
     private func refreshIfNearExpiry(

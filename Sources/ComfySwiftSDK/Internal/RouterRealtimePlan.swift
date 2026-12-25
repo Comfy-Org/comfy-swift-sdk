@@ -275,7 +275,7 @@ extension RouterTransport {
             protocols: protocols
         )
         if idToken == nil { try await transport.applyAuth(to: &request) }
-        // An OAuth refresh runs in its own task, so it can finish normally after a cancellation.
+        // A credential closure that ignores cancellation can finish normally after one.
         guard !Task.isCancelled else { throw ComfyError.cancelled }
         return (connection, request)
     }

@@ -8,6 +8,12 @@ internal final class RouterRealtimeOneShot<Value: Sendable>: @unchecked Sendable
     private var result: Result<Value, any Error>?
     private var continuation: CheckedContinuation<Value, any Error>?
 
+    internal var isSettled: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return result != nil
+    }
+
     /// Returns whether this call decided the outcome.
     @discardableResult
     internal func settle(_ result: Result<Value, any Error>) -> Bool {
@@ -110,7 +116,10 @@ internal final class RouterRealtimeChannel: @unchecked Sendable {
         case .closed(let code, let reason):
             locked { recordClose(code: RouterRealtimeCloseCode(rawValue: code), reason: reason) }
         case .completed(let response, let error):
-            opening.settle(.failure(Self.handshakeError(response: response, error: error)))
+            // Checked first: translating the routine end of an open session would log a failure.
+            if !opening.isSettled {
+                opening.settle(.failure(Self.handshakeError(response: response, error: error)))
+            }
             end()
         }
     }
@@ -154,6 +163,8 @@ internal final class RouterRealtimeChannel: @unchecked Sendable {
         let isFirst = locked {
             let isFirst = closure == nil
             recordClose(code: code, reason: reason)
+            // Together, so a frame arriving before `end()` cannot be kept for a later receiver.
+            hasEnded = true
             unclaimed = nil
             return isFirst
         }
@@ -247,7 +258,11 @@ internal final class RouterRealtimeChannel: @unchecked Sendable {
     private func finishRead(_ result: Result<RouterRealtimeFrame, any Error>) {
         // A read fails only because the connection is over, and it fails just BEFORE the close
         // code is reported. The receivers are left for `end()`, which has the code.
-        guard case .success(let frame) = result else { return }
+        guard case .success(let frame) = result else {
+            // Should the connection survive after all, the next `receive()` reads again.
+            locked { isReceiving = false }
+            return
+        }
 
         let shouldRead = locked {
             // After a local close the caller has said it is finished; the frame is dropped.

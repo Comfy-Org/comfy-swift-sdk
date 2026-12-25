@@ -57,6 +57,7 @@ private final class FakeSocket: RouterRealtimeSocket, @unchecked Sendable {
     func refuse(_ status: Int, _ headers: [String: String] = [:]) {
         emit(.completed(response: response(status, headers), error: URLError(.badServerResponse)))
     }
+    func failRead() { locked { readers.removeFirst() }(.failure(URLError(.unknown))) }
     func deliver(_ frame: RouterRealtimeFrame) { locked { readers.removeFirst() }(.success(frame)) }
 
     /// The order `URLSession` was measured to use: the read fails first, then the code arrives.
@@ -327,9 +328,78 @@ struct RouterRealtimeConnectTests {
         #expect(factory.requests.count == 1)
     }
 
-    @Test func bad_timeout_opens_nothing() async {
+    /// Where in `connect` the refresh is needed: before the catalog read, or after a refused upgrade.
+    @Test(arguments: [true, false], [true, false])
+    func stalled_refresh_holds_neither_the_timeout_nor_a_cancellation(
+        nearExpiry: Bool, cancels: Bool
+    ) async throws {
+        try stubCatalog()
+        defer { TestURLProtocol.uninstall() }
+        let started = Flag()
+        let stored = Flag()
+        let gate = RouterRealtimeOneShot<String>()
+        let session = TestURLProtocol.makeStubSession()
+        let shared = Transport(
+            session: session, baseURL: URL(string: "https://cloud.comfy.org")!,
+            credential: .oauthRefreshable(
+                tokenProvider: { "old-token" },
+                refreshProvider: { started.raise(); return try await gate.value() },
+                tokenStore: { _ in stored.raise() },
+                expiryProvider: { Date().addingTimeInterval(nearExpiry ? 0 : 3600) }
+            )
+        )
+        let factory = Factory { $0.refuse(401) }
+        let realtime = RouterRealtime(
+            transport: RouterTransport(
+                session: session, baseURL: RouterModels.defaultBaseURL, transport: shared
+            ),
+            makeSocket: { factory.socket($0) }
+        )
+        // Lets the refresh go if `connect` is still stuck on it, so a regression fails, not hangs.
+        let rescue = Task {
+            try await Task.sleep(nanoseconds: 10_000_000_000)
+            gate.settle(.success("r1"))
+        }
+        defer { rescue.cancel() }
+
+        let connecting = Task {
+            await #expect(throws: ComfyError.self) {
+                _ = try await realtime.connect("google/genie-4", timeout: cancels ? 30 : 1)
+            }
+        }
+        #expect(await eventually { started.count == 1 })
+        if cancels { connecting.cancel() }
+        let error = await connecting.value
+        #expect(cancels ? isCancelled(error) : isTimeout(error))
+        #expect(stored.count == 0)
+        #expect(factory.requests.count == (nearExpiry ? 0 : 1))
+
+        // The refresh outlives the caller that started it, and the next caller joins it.
+        let refusals = Flag()
+        let joining = Task {
+            try await shared.withAuthRetry {
+                if refusals.count == 0 { refusals.raise(); throw ComfyError.authInvalid }
+            }
+        }
+        #expect(await eventually { refusals.count == 1 })
+        try await Task.sleep(nanoseconds: 50_000_000)
+        gate.settle(.success("r1"))
+        try await joining.value
+        #expect(started.count == 1)
+        #expect(stored.count == 1)
+    }
+
+    @Test(arguments: [0, -1, .infinity, .nan] as [TimeInterval])
+    func bad_timeout_sends_nothing(timeout: TimeInterval) async {
+        let reads = Flag()
+        TestURLProtocol.install { _ in reads.raise(); throw URLError(.badURL) }
+        defer { TestURLProtocol.uninstall() }
         let factory = Factory { $0.accept() }
-        for timeout in [0, -1, .infinity, .nan] { #expect(await failure(factory, timeout: timeout) != nil) }
+        guard case .serverRejected(.other("invalid_timeout"))? = await failure(factory, timeout: timeout) else {
+            Issue.record("expected invalid_timeout")
+            return
+        }
+        #expect(reads.count == 0)
         #expect(factory.requests.isEmpty)
     }
 }
@@ -372,9 +442,10 @@ struct RouterRealtimeSessionTests {
             for try await frame in session.frames { frames.append(frame) }
             return frames
         }
-        #expect(await eventually { socket.pendingReads == 1 })
+        // Required, not expected: `deliver` traps without a waiting read.
+        try #require(await eventually { socket.pendingReads == 1 })
         socket.deliver(.text("a"))
-        #expect(await eventually { socket.pendingReads == 1 })
+        try #require(await eventually { socket.pendingReads == 1 })
         socket.deliver(.data(Data([9])))
         #expect(await eventually { socket.pendingReads == 1 })
         socket.serverClose(code: sent, reason: sent == nil ? nil : "why\nnot")
@@ -419,13 +490,27 @@ struct RouterRealtimeSessionTests {
     @Test func cancelled_receive_keeps_the_session_and_the_message() async throws {
         let (session, socket) = try await open()
         let reader = Task { await #expect(throws: ComfyError.self) { _ = try await session.receive() } }
-        #expect(await eventually { socket.pendingReads == 1 })
+        try #require(await eventually { socket.pendingReads == 1 })
         reader.cancel()
         #expect(isCancelled(await reader.value))
         #expect(session.closeInfo == nil)
         socket.deliver(.text("kept"))
         #expect(try await session.receive() == .text("kept"))
         #expect(socket.pendingReads == 0)
+    }
+
+    @Test func failed_read_on_a_live_socket_does_not_stop_later_reads() async throws {
+        let (session, socket) = try await open()
+        let first = Task { try await session.receive() }
+        try #require(await eventually { socket.pendingReads == 1 })
+        socket.failRead()
+        let second = Task { try await session.receive() }
+        try #require(await eventually { socket.pendingReads == 1 })
+        socket.deliver(.text("a"))
+        #expect(try await first.value == .text("a"))
+        try #require(await eventually { socket.pendingReads == 1 })
+        socket.deliver(.text("b"))
+        #expect(try await second.value == .text("b"))
     }
 
     @Test func dropping_the_session_closes_the_socket() async throws {

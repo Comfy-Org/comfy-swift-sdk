@@ -420,8 +420,8 @@ extension RouterTransport {
         return UUID(uuidString: returnedId) == original
     }
 
-    /// Bound the cleanup waiter even when a shared OAuth refresh does not
-    /// cooperate with cancellation. The operation is cancelled on exit;
+    /// Bound the cleanup waiter even when a caller-supplied credential closure
+    /// does not cooperate with cancellation. The operation is cancelled on exit;
     /// the shared refresh itself is left alone for its other waiters.
     private static func withRecoveryDeadline<T: Sendable>(
         _ deadline: ContinuousClock.Instant,

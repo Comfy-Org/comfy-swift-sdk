@@ -67,7 +67,7 @@ private final class LoopbackServer: @unchecked Sendable {
         connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [self] data, _, done, error in
             let head = soFar + (data ?? Data())
             let text = String(decoding: head, as: UTF8.self)
-            guard text.contains("\r\n\r\n") else {
+            guard let end = head.range(of: Data("\r\n\r\n".utf8)) else {
                 if !done, error == nil { readHead(connection, head) }
                 return
             }
@@ -76,6 +76,8 @@ private final class LoopbackServer: @unchecked Sendable {
             case .refuse(let headers):
                 let bytes = Data("HTTP/1.1 \(headers)\r\nContent-Length: 2\r\n\r\n{}".utf8)
                 connection.send(content: bytes, completion: .contentProcessed { _ in })
+                // Keeps counting, so an upgrade repeated on this same connection is seen too.
+                if !done, error == nil { readHead(connection, Data(head[end.upperBound...])) }
             case .accept(let frames):
                 let key = text.components(separatedBy: "\r\n")
                     .first { $0.lowercased().hasPrefix("sec-websocket-key:") }?
@@ -140,6 +142,22 @@ struct RouterRealtimeLoopbackTests {
         let sent = try #require(server.requests.first).lowercased()
         #expect(sent.contains("x-api-key: secret-api-key"))
         #expect(sent.contains("x-comfy-client: comfyswiftsdk/"))
+    }
+
+    /// The close arrives in the same bytes as the last message, and must not overtake it.
+    @Test func messages_sent_with_the_close_are_all_delivered() async throws {
+        for _ in 0..<25 {
+            let server = try LoopbackServer(.accept([
+                frame(1, Array("a".utf8)), frame(1, Array("last".utf8)), frame(8, [0x03, 0xE8]),
+            ]))
+            defer { server.stop() }
+            let channel = channel(try await server.start())
+            _ = try await channel.open()
+            var frames: [RouterRealtimeFrame] = []
+            while let frame = try await channel.receive() { frames.append(frame) }
+            #expect(frames == [.text("a"), .text("last")])
+            #expect(channel.closeInfo?.code == .normal)
+        }
     }
 
     @Test func dropping_an_open_channel_sends_a_close_frame() async throws {
