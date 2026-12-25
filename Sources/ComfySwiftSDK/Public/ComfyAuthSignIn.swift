@@ -10,7 +10,7 @@ extension ComfyAuth {
     /// `ASWebAuthenticationSession`), verifies the callback's `state` and extracts the code, exchanges
     /// the code for tokens, persists them through `store`, and returns a
     /// ``ComfyCloudClient`` in refreshable mode — the same client
-    /// ``restoreClient(store:config:clientIdentity:)`` produces on a later launch. The browser step is injected so
+    /// ``restoreClient(store:config:clientIdentity:usageSource:)`` produces on a later launch. The browser step is injected so
     /// the SDK never imports `AuthenticationServices`.
     ///
     /// The security-critical callback validation is performed here, not by the presenter:
@@ -27,6 +27,9 @@ extension ComfyAuth {
     ///     `client_id` matches. Defaults to ``OAuthClientConfig/comfyIOS``.
     ///   - clientIdentity: The app embedding the SDK, sent in the `X-Comfy-Client` header on the
     ///     token exchange and by the returned client. See ``ComfyClientIdentity``.
+    ///   - usageSource: The product surface the returned client's calls come from, sent in the
+    ///     `Comfy-Usage-Source` header. See
+    ///     ``ComfyCloudClient/init(credential:config:routerBaseURL:projectId:clientIdentity:usageSource:)``.
     /// - Returns: A refreshable ``ComfyCloudClient`` authenticated with the freshly minted tokens.
     /// - Throws: ``ComfyError/authCancelled`` if the user dismisses the web session or the callback
     ///   carries no code; ``ComfyError/authStateMismatch`` if the callback's `state` is absent or does
@@ -41,20 +44,22 @@ extension ComfyAuth {
     ///   ``ComfyTokenStore/save(_:)`` raises — all propagated unchanged.
     /// - Note: If ``ComfyTokenStore/save(_:)`` fails *after* the code has been redeemed, the error
     ///   propagates and the freshly minted tokens are dropped rather than stored. The refresh token is
-    ///   then live on the server with no client record; the next ``signIn(presenter:store:config:clientIdentity:)``
+    ///   then live on the server with no client record; the next ``signIn(presenter:store:config:clientIdentity:usageSource:)``
     ///   mints a new pair and the orphaned one lapses on its own expiry. The SDK does not attempt a
     ///   revocation call, so a store whose `save` can fail should treat this as a normal retry.
     public static func signIn(
         presenter: ComfyWebAuthPresenter,
         store: ComfyTokenStore,
         config: OAuthClientConfig = .comfyIOS,
-        clientIdentity: ComfyClientIdentity? = nil
+        clientIdentity: ComfyClientIdentity? = nil,
+        usageSource: String? = nil
     ) async throws -> ComfyCloudClient {
         try await signIn(
             presenter: presenter,
             store: store,
             config: config,
             clientIdentity: clientIdentity,
+            usageSource: usageSource,
             exchange: { code, codeVerifier, config in
                 try await ComfyCloudClient.exchangeAuthorizationCode(
                     code, codeVerifier: codeVerifier, config: config, clientIdentity: clientIdentity
@@ -63,7 +68,7 @@ extension ComfyAuth {
         )
     }
 
-    /// The testable core of ``signIn(presenter:store:config:clientIdentity:)`` with the network exchange injected.
+    /// The testable core of ``signIn(presenter:store:config:clientIdentity:usageSource:)`` with the network exchange injected.
     ///
     /// The public entry point supplies the real
     /// ``ComfyCloudClient/exchangeAuthorizationCode(_:codeVerifier:config:clientIdentity:)``; tests inject a stub so
@@ -74,6 +79,7 @@ extension ComfyAuth {
         store: ComfyTokenStore,
         config: OAuthClientConfig,
         clientIdentity: ComfyClientIdentity? = nil,
+        usageSource: String? = nil,
         exchange: @Sendable (String, String, OAuthClientConfig) async throws -> OAuthTokenResponse
     ) async throws -> ComfyCloudClient {
         let request = ComfyCloudClient.buildAuthorizationRequest(config: config)
@@ -102,7 +108,8 @@ extension ComfyAuth {
         return ComfyCloudClient(
             credential: makeRefreshableCredential(store: store, initialExpiry: stored.expiresAt),
             config: config,
-            clientIdentity: clientIdentity
+            clientIdentity: clientIdentity,
+            usageSource: usageSource
         )
     }
 }

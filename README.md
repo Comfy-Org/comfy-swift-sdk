@@ -226,6 +226,18 @@ the same `clientIdentity:` argument. Each run of characters that are not valid i
 either end, so `1.4.0 (77)` is sent as `1.4.0-77`. Each value is cut to 64 characters, and an identity
 whose product or version ends up empty is left out.
 
+To attribute calls to a product surface, pass `usageSource:`, which is sent verbatim in the
+`Comfy-Usage-Source` header:
+
+```swift
+let client = ComfyCloudClient(apiKey: "your-api-key", usageSource: "comfy-ios")
+```
+
+The client initializers, `ComfyAuth.signIn` and `ComfyAuth.restoreClient` accept it. The header goes
+out on every request the client makes, on both the Comfy Router and workflow surfaces, and is absent
+unless you set it. The value must be 1 to 64 bytes of printable ASCII with no spaces; anything else is
+ignored, and no header is sent. Name the surface, never the user.
+
 ## Projects
 
 A Comfy Cloud workspace can hold several projects. A run acts in the workspace's default project
