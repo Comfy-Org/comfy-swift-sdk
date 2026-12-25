@@ -344,6 +344,8 @@ public struct RouterModels: Sendable {
     ///
     /// - Parameters:
     ///   - cursor: Start from a page's ``RouterModelPage/nextCursor`` rather than the beginning.
+    ///     An empty or over-long one is refused as `.other("invalid_cursor")`, not read as the
+    ///     beginning.
     ///   - limit: The page size to ask for, sent only when set. The server defaults to 20 and
     ///     clamps anything above 100; ``RouterModelPage/limit`` is the size it served. This
     ///     changes how many requests a walk takes, never which models it yields.
@@ -377,8 +379,8 @@ public struct RouterModels: Sendable {
     /// - Throws: ``ComfyError``. ``ComfyError/router(_:)`` for a Router refusal, with
     ///   ``RouterErrorType/modelNotFound`` for a model Router does not serve;
     ///   ``ComfyError/serverRejected(reason:)`` before anything is sent for a malformed model ID,
-    ///   an out-of-range `timeout`, or — as `.other("invalid_etag")` — a blank or non-ASCII
-    ///   `etag`; and the same credential and transport cases `run` throws.
+    ///   an out-of-range `timeout`, or — as `.other("invalid_etag")` — an `etag` that is not
+    ///   exactly one quoted entity tag; and the same credential and transport cases `run` throws.
     public func schema(
         _ model: String,
         etag: String? = nil,

@@ -38,7 +38,9 @@ struct RouterCatalogTests {
 
     /// Answers the nth request with the nth stub, repeating the last so an over-sending test
     /// fails on its request count.
-    private func install(_ stubs: Stub...) -> RequestLog {
+    private func install(_ stubs: Stub...) -> RequestLog { install(stubs) }
+
+    private func install(_ stubs: [Stub]) -> RequestLog {
         let log = RequestLog()
         TestURLProtocol.install { request in
             let stub = stubs[min(log.record(request), stubs.count - 1)]
@@ -192,6 +194,76 @@ struct RouterCatalogTests {
         #expect(log.requests.count == 2)
     }
 
+    @Test("a run of empty pages with ever-new cursors ends the walk, which could not `break` itself")
+    func endless_empty_pages_throw() async throws {
+        let stubs = (1...40).map { Stub(body: Self.page([], next: "c\($0)")) }
+        let log = install(stubs)
+        defer { TestURLProtocol.uninstall() }
+
+        let error = await #expect(throws: ComfyError.self) {
+            _ = try await Self.collect(makeModels().list())
+        }
+        #expect(Self.invalidRoute(error) == "catalog")
+        #expect(log.requests.count == RouterTransport.maximumConsecutiveEmptyPages)
+    }
+
+    @Test("an empty or over-long cursor is refused before sending, not read as the first page")
+    func unusable_cursor_is_refused() async {
+        let log = install(Stub(body: Self.page([])))
+        defer { TestURLProtocol.uninstall() }
+
+        for cursor in ["", String(repeating: "c", count: 513)] {
+            let list = makeModels().list(cursor: cursor)
+            let paged = await #expect(throws: ComfyError.self) { _ = try await list.page() }
+            #expect(Self.rejection(paged) == "invalid_cursor")
+            let walked = await #expect(throws: ComfyError.self) { _ = try await Self.collect(list) }
+            #expect(Self.rejection(walked) == "invalid_cursor")
+        }
+        #expect(log.requests.isEmpty)
+    }
+
+    @Test("an unreported page size is nil, never the entry count", arguments: [
+        #"{"data":[],"has_more":false}"#,
+        #"{"data":[],"has_more":false,"limit":"20"}"#,
+        #"{"data":[],"has_more":false,"limit":0}"#,
+    ])
+    func missing_limit_is_nil(body: String) async throws {
+        _ = install(Stub(body: body))
+        defer { TestURLProtocol.uninstall() }
+
+        #expect(try await makeModels().list().page().limit == nil)
+    }
+
+    @Test("only a realtime object marks a model realtime, and an unusable schema_etag reads as nil")
+    func entry_with_off_contract_fields() async throws {
+        _ = install(Stub(body: Self.page([
+            Self.entry("a/one", extra: #","realtime":false,"schema_etag":"""#),
+            Self.entry("a/two", extra: #","realtime":null,"schema_etag":"unquoted""#),
+        ])))
+        defer { TestURLProtocol.uninstall() }
+
+        let models = try await makeModels().list().page().data
+
+        #expect(models.map(\.isRealtime) == [false, false])
+        #expect(models.map(\.schemaEtag) == [nil, nil])
+    }
+
+    @Test("discovery reads use a session with no URL cache and the client's other settings")
+    func discovery_session_has_no_cache() async {
+        let session = URLSession(configuration: ComfySDKInfo.sessionConfiguration())
+        let baseURL = RouterModels.defaultBaseURL
+        let router = RouterTransport(
+            session: session,
+            baseURL: baseURL,
+            transport: Transport(session: session, baseURL: baseURL, credential: .apiKey("k"))
+        )
+
+        let uncached = await router.uncachedSession.configuration
+        #expect(uncached.urlCache == nil)
+        #expect(uncached.httpAdditionalHeaders?["X-Comfy-Client"] as? String == ComfySDKInfo.sdkToken)
+        #expect(session.configuration.urlCache != nil)
+    }
+
     @Test("an entry exposes billing, schema_etag and realtime, and keeps fields it does not name")
     func entry_fields() async throws {
         let extra = #","schema_etag":"\"abc\"","realtime":{"connect_url":"/v2/realtime/x"},"added_later":7"#
@@ -223,6 +295,8 @@ struct RouterCatalogTests {
         #"{"has_more":false,"limit":20}"#,
         #"{"data":[],"limit":20}"#,
         #"{"data":[],"has_more":true,"limit":20}"#,
+        #"{"data":[],"has_more":true,"limit":20,"next_cursor":""}"#,
+        #"{"data":[{"id":"a/b/c","provider":"a","model":"b/c"}],"has_more":false,"limit":20}"#,
         #"{"data":[null],"has_more":false,"limit":20}"#,
         #"{"data":[{"id":"a/b","provider":"x","model":"b"}],"has_more":false,"limit":20}"#,
     ])
@@ -359,6 +433,31 @@ struct RouterCatalogTests {
         #expect(Self.invalidRoute(error) == "schema")
     }
 
+    @Test("a document nested past the parsed view's limit still returns its bytes")
+    func schema_deeply_nested() async throws {
+        let body = String(repeating: #"{"a":"#, count: 80) + "1" + String(repeating: "}", count: 80)
+        _ = install(Stub(headers: ["ETag": #""v1""#], body: body))
+        defer { TestURLProtocol.uninstall() }
+
+        let result = try await makeModels().schema("bfl/flux-2-pro")
+
+        #expect(result.data == Data(body.utf8))
+        #expect(result.document == .null)
+        #expect(!result.isUnchanged)
+        #expect(result.etag == #""v1""#)
+    }
+
+    @Test("a weak tag is sent as given, and a served tag that could not be sent back is nil")
+    func schema_etag_forms() async throws {
+        let log = install(Stub(headers: ["ETag": "unquoted"], body: "{}"))
+        defer { TestURLProtocol.uninstall() }
+
+        let result = try await makeModels().schema("bfl/flux-2-pro", etag: #"W/"v1""#)
+
+        #expect(result.etag == nil)
+        #expect(log.requests.first?.value(forHTTPHeaderField: "If-None-Match") == #"W/"v1""#)
+    }
+
     @Test("a bad model id, etag or timeout is refused before anything is sent")
     func schema_preflight() async {
         let log = install(Stub(body: "{}"))
@@ -371,6 +470,11 @@ struct RouterCatalogTests {
             ("a/b/c", nil, 30, "invalid_model_id_variant_unsupported"),
             ("a/b", "", 30, "invalid_etag"),
             ("a/b", "  ", 30, "invalid_etag"),
+            ("a/b", "*", 30, "invalid_etag"),
+            ("a/b", "v1", 30, "invalid_etag"),
+            ("a/b", "\"", 30, "invalid_etag"),
+            ("a/b", "\"v1\", \"v2\"", 30, "invalid_etag"),
+            ("a/b", "\"\(String(repeating: "v", count: 511))\"", 30, "invalid_etag"),
             ("a/b", "\"x\"\r\nX-Evil: 1", 30, "invalid_etag"),
             ("a/b", nil, 0, "invalid_timeout"),
         ] as [(String, String?, TimeInterval, String)] {

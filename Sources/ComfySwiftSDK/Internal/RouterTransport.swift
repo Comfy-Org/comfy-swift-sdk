@@ -35,6 +35,15 @@ internal actor RouterTransport {
     // file's run route uses. The alternative — a second transport type — is what would let the
     // two Router surfaces drift apart on auth, base URL or redirects.
     internal let session: URLSession
+
+    /// ``session`` without its `URLCache`, for the discovery reads. A request's cache policy
+    /// only stops the cache being read; the response would still be written to it.
+    internal private(set) lazy var uncachedSession: URLSession = {
+        let configuration = session.configuration
+        configuration.urlCache = nil
+        return URLSession(configuration: configuration)
+    }()
+
     internal let baseURL: URL
     internal let transport: Transport
 
@@ -197,6 +206,24 @@ internal actor RouterTransport {
     ///   three-segment `{provider}/{model}/{variant}` form, ``invalidModelIdReason``
     ///   otherwise.
     internal static func parseModelId(_ modelId: String) throws -> ModelPath {
+        switch checkedModelId(modelId) {
+        case .success(let path):
+            return path
+        case .failure(let rejection):
+            SDKLog.routerRejectedBeforeSend(reason: rejection.reason)
+            throw ComfyError.serverRejected(reason: .other(rejection.reason))
+        }
+    }
+
+    internal struct ModelIdRejection: Error {
+        let reason: String
+        static let malformed = ModelIdRejection(reason: invalidModelIdReason)
+        static let variant = ModelIdRejection(reason: invalidModelIdVariantReason)
+    }
+
+    /// ``parseModelId(_:)`` without its log line, which reports a call refused before sending
+    /// and so would be wrong for an ID the server sent.
+    internal static func checkedModelId(_ modelId: String) -> Result<ModelPath, ModelIdRejection> {
         let segments = modelId.components(separatedBy: "/")
 
         // The `{provider}/{model}[/{variant}]` form appears in the vendored spec's prose, but
@@ -209,11 +236,10 @@ internal actor RouterTransport {
         // `invalid_model_id` is the accurate answer for it. Guarded on every segment being
         // non-empty so that `a//b` reports as the malformed ID it is rather than as a variant.
         if segments.count == 3, !segments.contains(where: \.isEmpty) {
-            SDKLog.routerRejectedBeforeSend(reason: invalidModelIdVariantReason)
-            throw ComfyError.serverRejected(reason: .other(invalidModelIdVariantReason))
+            return .failure(.variant)
         }
 
-        guard segments.count == 2 else { throw invalidModelId() }
+        guard segments.count == 2 else { return .failure(.malformed) }
 
         // The contract's declared maxima for the two path parameters. Enforced client-side
         // because an unbounded segment is the one malformed shape with a cost beyond a wasted
@@ -230,14 +256,14 @@ internal actor RouterTransport {
             // `.` and `..` are refused rather than encoded: `%2E%2E` is not a traversal, but
             // it is also not a model, and passing it through would turn a caller's typo into
             // a `404` from a route it never meant to address.
-            guard !segment.isEmpty, segment != ".", segment != ".." else { throw invalidModelId() }
-            guard segment.unicodeScalars.count <= maxLength else { throw invalidModelId() }
+            guard !segment.isEmpty, segment != ".", segment != ".." else { return .failure(.malformed) }
+            guard segment.unicodeScalars.count <= maxLength else { return .failure(.malformed) }
             guard let escaped = segment.addingPercentEncoding(withAllowedCharacters: pathSegmentAllowed),
-                  !escaped.isEmpty else { throw invalidModelId() }
+                  !escaped.isEmpty else { return .failure(.malformed) }
             encoded.append(escaped)
         }
 
-        return ModelPath(provider: encoded[0], model: encoded[1])
+        return .success(ModelPath(provider: encoded[0], model: encoded[1]))
     }
 
     /// Whether `value` holds a `NaN` or an infinity anywhere inside it.
@@ -271,11 +297,6 @@ internal actor RouterTransport {
         case let object as [String: Any]: return object.values.contains(where: containsNonFiniteNumber)
         default: return false
         }
-    }
-
-    private static func invalidModelId() -> ComfyError {
-        SDKLog.routerRejectedBeforeSend(reason: invalidModelIdReason)
-        return ComfyError.serverRejected(reason: .other(invalidModelIdReason))
     }
 
     // MARK: - Idempotency key

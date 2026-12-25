@@ -971,7 +971,7 @@ extension RouterTransport {
         body: Data?,
         idempotencyKey: String?,
         headers extraHeaders: [String: String] = [:],
-        cachePolicy: URLRequest.CachePolicy = .useProtocolCachePolicy,
+        bypassesCache: Bool = false,
         deadline: ContinuousClock.Instant,
         attempts: AttemptCounter,
         maximumAttempts: Int? = nil,
@@ -995,7 +995,7 @@ extension RouterTransport {
 
             var request = URLRequest(url: url)
             request.httpMethod = method
-            request.cachePolicy = cachePolicy
+            if bypassesCache { request.cachePolicy = .reloadIgnoringLocalCacheData }
             for (name, value) in extraHeaders {
                 request.setValue(value, forHTTPHeaderField: name)
             }
@@ -1018,6 +1018,7 @@ extension RouterTransport {
 
             let data: Data
             let response: URLResponse
+            let session = bypassesCache ? uncachedSession : self.session
             do {
                 (data, response) = try await session.data(
                     for: request,

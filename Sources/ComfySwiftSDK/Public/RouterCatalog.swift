@@ -27,7 +27,7 @@ public struct RouterCatalogModel: Sendable, Equatable, Hashable, Identifiable {
     ///
     /// Pass it as `etag:` to ``RouterModels/schema(_:etag:timeout:)``, or compare it with the
     /// value seen last time to learn whether the schema changed without fetching it. `nil` is
-    /// not a schema change: it means the server could not name a tag for this response.
+    /// not a schema change: it means the server named no usable tag for this response.
     public let schemaEtag: String?
 
     /// Whether this is a realtime model, which is opened as a session rather than run.
@@ -49,7 +49,7 @@ public struct RouterCatalogModel: Sendable, Equatable, Hashable, Identifiable {
 /// One page of the Comfy Router model catalog, as ``RouterModelList/page()`` returns it.
 public struct RouterModelPage: Sendable, Equatable {
 
-    /// The models on this page, at most ``limit`` of them.
+    /// The models on this page.
     public let data: [RouterCatalogModel]
 
     /// Whether another page exists. This is the only end-of-catalog signal: a short or empty
@@ -63,8 +63,8 @@ public struct RouterModelPage: Sendable, Equatable {
     public let nextCursor: String?
 
     /// The page size the server served, which is smaller than the one asked for when that was
-    /// above the server's maximum.
-    public let limit: Int
+    /// above the server's maximum. `nil` when the server did not report one.
+    public let limit: Int?
 
     /// The `X-Comfy-Request-Id` of this read — the id to quote in a support request.
     public let requestId: String?
@@ -90,9 +90,7 @@ public struct RouterModelList: AsyncSequence, Sendable {
 
     internal init(transport: RouterTransport, cursor: String?, limit: Int?, timeout: TimeInterval) {
         self.transport = transport
-        // An empty cursor names no page, so it reads as "from the start" rather than going out
-        // as a blank parameter.
-        self.cursor = cursor?.isEmpty == true ? nil : cursor
+        self.cursor = cursor
         self.limit = limit
         self.timeout = timeout
     }
@@ -119,6 +117,7 @@ public struct RouterModelList: AsyncSequence, Sendable {
         /// Every cursor this walk has asked with, so a server that repeats one ends the walk
         /// with an error instead of looping forever.
         private var followed: Set<String>
+        private var consecutiveEmptyPages = 0
         private var buffer: ArraySlice<RouterCatalogModel> = []
         private var isFinished = false
 
@@ -147,6 +146,13 @@ public struct RouterModelList: AsyncSequence, Sendable {
                             detail: "next_cursor was already followed"
                         )
                     }
+                    consecutiveEmptyPages = page.data.isEmpty ? consecutiveEmptyPages + 1 : 0
+                    guard consecutiveEmptyPages < RouterTransport.maximumConsecutiveEmptyPages else {
+                        throw RouterTransport.invalidResponse(
+                            route: "catalog",
+                            detail: "too many empty pages in a row"
+                        )
+                    }
                     cursor = next
                     isFinished = false
                 }
@@ -170,14 +176,17 @@ public struct RouterSchemaResult: Sendable, Equatable {
 
     /// The model's input and output schemas, as a standalone OpenAPI document. `nil` exactly
     /// when ``isUnchanged`` is `true`.
+    ///
+    /// ``RouterJSON/null`` for a document nested too deeply for ``RouterJSON``; decode ``data``
+    /// instead.
     public let document: RouterJSON?
 
-    /// ``document`` byte-for-byte as the server sent it, for a decoder or a cache of your own.
+    /// The document byte-for-byte as the server sent it, for a decoder or a cache of your own.
     /// `nil` exactly when ``isUnchanged`` is `true`.
     public let data: Data?
 
     /// The current document's `ETag`. Store it with the document and pass it as `etag:` next
-    /// time.
+    /// time. `nil` when the server sent no usable tag.
     public let etag: String?
 
     /// The `X-Comfy-Request-Id` of this read — the id to quote in a support request.

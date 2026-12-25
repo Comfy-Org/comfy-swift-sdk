@@ -10,6 +10,20 @@ extension RouterTransport {
     /// Stable machine identifier for an `etag` that cannot be sent as `If-None-Match`.
     internal static let invalidEtagReason = "invalid_etag"
 
+    /// Stable machine identifier for a `cursor` that names no page: empty, or longer than the
+    /// contract allows.
+    internal static let invalidCursorReason = "invalid_cursor"
+
+    /// The contract's `RouterPageCursor` maximum.
+    private static let cursorMaxLength = 512
+
+    /// The contract declares no maximum for a tag; its own are 66 characters.
+    private static let etagMaxLength = 512
+
+    /// How many empty pages in a row one walk follows before it gives up. An empty page is legal
+    /// mid-walk, but it yields nothing, so the caller's loop body never runs and cannot `break`.
+    internal static let maximumConsecutiveEmptyPages = 32
+
     // MARK: - Catalog
 
     /// `GET /v2/models` — one page.
@@ -19,6 +33,7 @@ extension RouterTransport {
         timeout: TimeInterval
     ) async throws -> RouterModelPage {
         try Self.validateTimeout(timeout)
+        try Self.validateCursor(cursor)
 
         var query: [URLQueryItem] = []
         if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
@@ -48,17 +63,17 @@ extension RouterTransport {
         // A cursor on the last page is dropped, and a missing one before it is refused, so a
         // caller paging by hand cannot be sent back round to the first page.
         let nextCursor = hasMore ? root["next_cursor"].stringValue : nil
-        guard !hasMore || nextCursor?.isEmpty == false else {
-            throw invalidResponse(route: "catalog", detail: "has_more without next_cursor")
+        guard !hasMore || nextCursor.map(isUsableCursor) == true else {
+            throw invalidResponse(route: "catalog", detail: "has_more without a usable next_cursor")
         }
 
-        let data = try entries.map(catalogModel(from:))
         return RouterModelPage(
-            data: data,
+            data: try entries.map(catalogModel(from:)),
             hasMore: hasMore,
             nextCursor: nextCursor,
-            // Required by the contract, but a page without it is still usable.
-            limit: root["limit"].intValue ?? data.count,
+            // Required by the contract, but a page without it is still usable. Never guessed from
+            // the entry count, which a short or empty page makes wrong.
+            limit: root["limit"].intValue.flatMap { $0 >= 1 ? $0 : nil },
             requestId: RouterErrorMapping.successMetadata(headers: response.headers).requestId
         )
     }
@@ -73,7 +88,7 @@ extension RouterTransport {
               let provider = entry["provider"].stringValue,
               let model = entry["model"].stringValue,
               id == "\(provider)/\(model)",
-              (try? parseModelId(id)) != nil
+              case .success = checkedModelId(id)
         else {
             throw invalidResponse(route: "catalog", detail: "entry without a usable model id")
         }
@@ -82,8 +97,8 @@ extension RouterTransport {
             provider: provider,
             model: model,
             billing: entry["billing"],
-            schemaEtag: entry["schema_etag"].stringValue,
-            isRealtime: entry["realtime"] != .null,
+            schemaEtag: usableEtag(entry["schema_etag"].stringValue),
+            isRealtime: entry["realtime"].objectValue != nil,
             fields: entry
         )
     }
@@ -114,9 +129,10 @@ extension RouterTransport {
         )
 
         let requestId = RouterErrorMapping.successMetadata(headers: response.headers).requestId
-        let served = response.http.value(forHTTPHeaderField: "ETag")?
-            .trimmingCharacters(in: .httpOptionalWhitespace)
-        let servedEtag = served?.isEmpty == false ? served : nil
+        let servedEtag = Self.usableEtag(
+            response.http.value(forHTTPHeaderField: "ETag")?
+                .trimmingCharacters(in: .httpOptionalWhitespace)
+        )
 
         if response.http.statusCode == 304 {
             // The `304` confirmed the tag that was sent, so an intermediary that strips the
@@ -126,25 +142,57 @@ extension RouterTransport {
             )
         }
 
-        let document = Self.output(from: response.data)
-        guard document.objectValue != nil else {
+        guard let parsed = try? JSONSerialization.jsonObject(with: response.data),
+              parsed is [String: Any] else {
             throw Self.invalidResponse(route: "schema", detail: "not a readable JSON object")
         }
+        // `RouterJSON` cannot safely hold a document nested past this limit, but such a document
+        // is still valid, so it reads as `.null` and `data` carries it.
+        let isTooDeep = RouterErrorMapping.exceedsDepth(
+            response.data, limit: RouterErrorMapping.parsedBodyMaxDepth
+        )
         return RouterSchemaResult(
-            document: document, data: response.data, etag: servedEtag, requestId: requestId
+            document: isTooDeep ? .null : RouterJSON(any: parsed),
+            data: response.data,
+            etag: servedEtag,
+            requestId: requestId
         )
     }
 
-    /// Refuses a tag that would reach the wire as something else: a blank one is no condition at
-    /// all, and a control character is a header-injection shape.
+    // MARK: - Validation
+
+    /// Refuses a cursor that names no page. An empty one is refused rather than read as "from the
+    /// start", which would send a caller paging by hand back round to the first page.
+    private static func validateCursor(_ cursor: String?) throws {
+        guard let cursor, !isUsableCursor(cursor) else { return }
+        SDKLog.routerRejectedBeforeSend(reason: invalidCursorReason)
+        throw ComfyError.serverRejected(reason: .other(invalidCursorReason))
+    }
+
+    private static func isUsableCursor(_ cursor: String) -> Bool {
+        (1...cursorMaxLength).contains(cursor.unicodeScalars.count)
+    }
+
     private static func validateEtag(_ etag: String?) throws {
-        guard let etag else { return }
-        let scalars = etag.unicodeScalars
-        guard scalars.contains(where: { $0 != " " }),
-              scalars.allSatisfy({ (0x20...0x7E).contains($0.value) }) else {
-            SDKLog.routerRejectedBeforeSend(reason: invalidEtagReason)
-            throw ComfyError.serverRejected(reason: .other(invalidEtagReason))
-        }
+        guard let etag, usableEtag(etag) == nil else { return }
+        SDKLog.routerRejectedBeforeSend(reason: invalidEtagReason)
+        throw ComfyError.serverRejected(reason: .other(invalidEtagReason))
+    }
+
+    /// `etag` when it is exactly one entity tag — a quoted string, optionally `W/`-prefixed —
+    /// and `nil` otherwise.
+    ///
+    /// `*` and a list of tags are valid `If-None-Match` values but not tags: a `304` to either
+    /// does not say which document is current. The same rule reads the tags a server sends, so
+    /// every tag the SDK hands out is one it accepts back.
+    private static func usableEtag(_ etag: String?) -> String? {
+        guard let etag, etag.unicodeScalars.count <= etagMaxLength else { return nil }
+        let quoted = etag.hasPrefix("W/") ? etag.dropFirst(2) : etag[...]
+        guard quoted.count >= 2, quoted.first == "\"", quoted.last == "\"",
+              quoted.dropFirst().dropLast().unicodeScalars.allSatisfy({
+                  (0x21...0x7E).contains($0.value) && $0 != "\""
+              }) else { return nil }
+        return etag
     }
 
     // MARK: - One read
@@ -164,9 +212,9 @@ extension RouterTransport {
                 idempotencyKey: nil,
                 headers: headers,
                 // These are the only Router responses that declare `Cache-Control`. Left to the
-                // session's `URLCache`, one could be answered from disk — including, since the
-                // cache is keyed by URL, with the catalog another credential was served.
-                cachePolicy: .reloadIgnoringLocalCacheData,
+                // session's `URLCache`, one could be stored on disk and answered from there —
+                // including, since the cache is keyed by URL, to another credential.
+                bypassesCache: true,
                 deadline: deadline,
                 attempts: attempts,
                 // A `503` that names a `Retry-After` is safe to repeat: this is a read.
