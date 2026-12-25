@@ -86,19 +86,49 @@ public struct RouterRequestStatus: Sendable, Equatable {
     /// hint.
     public let retryAfter: TimeInterval?
 
+    /// A short, sanitized reason a `COMPLETED` request failed, or `nil` when the status carried
+    /// none — the same value, under the same rules, as ``RouterError/upstreamDetail``.
+    ///
+    /// Only ever sent alongside an ``errorType`` of ``RouterErrorType/invalidInput`` or
+    /// ``RouterErrorType/contentPolicyViolation``. A human-readable hint, not a machine-parsed
+    /// value: branch on ``errorType``. A request from a zero-data-retention workspace loses it
+    /// after its first collect.
+    public let upstreamDetail: String?
+
     public init(
         requestId: String,
         state: RouterRequestState,
         queuePosition: Int? = nil,
         errorType: RouterErrorType? = nil,
-        retryAfter: TimeInterval? = nil
+        retryAfter: TimeInterval? = nil,
+        upstreamDetail: String? = nil
     ) {
         self.requestId = requestId
         self.state = state
         self.queuePosition = queuePosition
         self.errorType = errorType
         self.retryAfter = retryAfter
+        self.upstreamDetail = upstreamDetail
     }
+}
+
+extension RouterRequestStatus: CustomStringConvertible, CustomDebugStringConvertible {
+
+    /// A description that is safe to log. Supplied because the default reflection would print
+    /// ``upstreamDetail`` in full; this only says whether it is present, as ``RouterError`` does.
+    public var description: String {
+        var parts = [
+            "RouterRequestStatus(\(RouterError.loggable(state.rawValue))",
+            "requestId: \(RouterError.loggable(requestId))"
+        ]
+        if let queuePosition { parts.append("queuePosition: \(queuePosition)") }
+        if let errorType { parts.append("errorType: \(RouterError.loggable(errorType.rawValue))") }
+        if let retryAfter { parts.append("retryAfter: \(retryAfter)s") }
+        if upstreamDetail != nil { parts.append("upstreamDetail: present") }
+        return parts.joined(separator: ", ") + ")"
+    }
+
+    public var debugDescription: String { description }
 }
 
 /// What a cancel request achieved.

@@ -297,7 +297,7 @@ The SDK re-sends under the same key by itself for the two answers the contract s
 
 Re-running with the same `input` produces byte-identical request bytes across app launches — the SDK serialises with sorted keys precisely so that a relaunch collects the replay instead of tripping the `409 invalid_input` that a re-used key with a *differing* request earns.
 
-**Errors.** Router failures arrive as `ComfyError.router(RouterError)` with a spec-declared `errorType` to branch on — `.invalidInput`, `.insufficientCredits`, `.modelNotFound`, `.notEnabled`, `.deadlineExceeded` and the rest — plus `detail`, `validationErrors` for a `422`, `requestId` to quote in a support request, and the `idempotencyKey` the call ran under. A malformed model ID throws `ComfyError.serverRejected(reason: .other("invalid_model_id"))` *before* any request goes out. The catalog's IDs are exactly two segments: the `{provider}/{model}/{variant}` form that appears in the contract's prose is not addressable on this route, and is refused with its own identifier, `"invalid_model_id_variant_unsupported"`.
+**Errors.** Router failures arrive as `ComfyError.router(RouterError)` with a spec-declared `errorType` to branch on — `.invalidInput`, `.insufficientCredits`, `.modelNotFound`, `.notEnabled`, `.deadlineExceeded` and the rest — plus `detail`, `validationErrors` for a `422`, `requestId` to quote in a support request, and the `idempotencyKey` the call ran under. When Router sends them, `upstreamDetail` carries a short human-readable reason for an `.invalidInput` or `.contentPolicyViolation`, and `refusalCategory` names why a synchronous run was refused on content-policy grounds (`.realPerson`, `.copyright`, …); both are often `nil`, so keep branching on `errorType`. A malformed model ID throws `ComfyError.serverRejected(reason: .other("invalid_model_id"))` *before* any request goes out. The catalog's IDs are exactly two segments: the `{provider}/{model}/{variant}` form that appears in the contract's prose is not addressable on this route, and is refused with its own identifier, `"invalid_model_id_variant_unsupported"`.
 
 ## Comfy Router — queued delivery (`submit` / `subscribe` / `handle`)
 
@@ -344,7 +344,7 @@ let result = try await handle.result()
 
 | | |
 |---|---|
-| `handle.status(timeout:)` | one authoritative poll, as a `RouterRequestStatus` (`state`, `queuePosition`, `errorType`, `retryAfter`) |
+| `handle.status(timeout:)` | one authoritative poll, as a `RouterRequestStatus` (`state`, `queuePosition`, `errorType`, `retryAfter`, `upstreamDetail`) |
 | `handle.result(timeout:)` | poll to completion, then return the provider's own payload — the same `RouterRunResult` `run` returns |
 | `handle.cancel(timeout:)` | ask the server to cancel, as a **`PUT`** — the contract's own spelling |
 | `handle.events(timeout:)` | the poll loop with its observations exposed — an `AsyncThrowingStream` yielding the first observation, every change of state or queue position, and the completion |
