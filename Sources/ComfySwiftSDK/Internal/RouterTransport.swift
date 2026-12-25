@@ -671,9 +671,9 @@ internal actor RouterTransport {
 
             // Sampled AFTER `applyAuth`, not before it. `applyAuth` is not free: in
             // `oauthRefreshable` mode it may fire the proactive refresh, and in `.oauth` mode
-            // it awaits a caller-supplied `tokenProvider` closure — round trips this deadline
-            // does not bound. Reading `remaining` before that await and stamping it on the
-            // request would hand the POST a bound generated before an unbounded wait, so a slow
+            // it awaits a caller-supplied `tokenProvider` closure — round trips that
+            // spend this budget. Reading `remaining` before that await and stamping it on the
+            // request would hand the POST a bound generated before that wait, so a slow
             // refresh would still fire a billable request after the caller's wall-clock budget
             // had passed, carrying an over-generous idle timeout. Re-guarded here for the same
             // reason the top of the loop is guarded.

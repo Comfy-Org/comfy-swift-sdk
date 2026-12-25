@@ -303,9 +303,9 @@ public struct RouterModels: Sendable {
     ///     nor truncates it. It is a hard stop rather than an idle timeout — when it elapses
     ///     the in-flight request is cancelled and ``ComfyError/timeout`` is thrown, even if the
     ///     server is still answering, so a run that trickles bytes forever cannot outlive it.
-    ///     The one thing it cannot pre-empt is an OAuth `refreshProvider` of your own that
-    ///     never returns: a refresh is shared between concurrent callers, so one call giving
-    ///     up does not end it. Must be between 1 second and 24 hours — a sub-second budget is
+    ///     The one thing it cannot pre-empt is an OAuth `tokenProvider` of your own that ignores
+    ///     cancellation and never returns. It does end the wait for a token refresh, which carries
+    ///     on for other callers. Must be between 1 second and 24 hours — a sub-second budget is
     ///     refused rather than spent on one request too short to answer in. Defaults to
     ///     ``defaultTimeout``.
     /// - Returns: A ``RouterRunResult`` carrying the model's output, the request id, the key
@@ -404,7 +404,7 @@ public struct RouterModels: Sendable {
     ///     clamps anything above 100; ``RouterModelPage/limit`` is the size it served. This
     ///     changes how many requests a walk takes, never which models it yields.
     ///   - timeout: Bound on **each page request**, not on the whole walk. As with `run`, it
-    ///     cannot pre-empt an OAuth `refreshProvider` of your own that never returns. Defaults to
+    ///     cannot pre-empt an OAuth `tokenProvider` of your own that never returns. Defaults to
     ///     ``defaultDiscoveryTimeout``; must be between 1 second and 24 hours.
     /// - Returns: A ``RouterModelList``. Iterating it, or calling ``RouterModelList/page()``,
     ///   throws ``ComfyError``: ``ComfyError/router(_:)`` for a Router refusal, the same
@@ -430,7 +430,7 @@ public struct RouterModels: Sendable {
     ///   - etag: A ``RouterSchemaResult/etag`` or ``RouterCatalogModel/schemaEtag``, quotes
     ///     included. Pass it only if you still hold the document it names.
     ///   - timeout: Bound on the whole read. As with `run`, it cannot pre-empt an OAuth
-    ///     `refreshProvider` of your own that never returns. Defaults to
+    ///     `tokenProvider` of your own that never returns. Defaults to
     ///     ``defaultDiscoveryTimeout``; must be between 1 second and 24 hours.
     /// - Throws: ``ComfyError``. ``ComfyError/router(_:)`` for a Router refusal, with
     ///   ``RouterErrorType/modelNotFound`` for a model Router does not serve;

@@ -56,7 +56,8 @@ public struct RouterRealtime: Sendable {
     ///     credential. The catalog read still uses the client's.
     ///   - protocols: Extra WebSocket subprotocols to offer. The SDK adds its own.
     ///   - timeout: Bound on the catalog read and the handshake together, never on the open
-    ///     session. Must be between 1 second and 24 hours.
+    ///     session. As with `run`, it cannot pre-empt an OAuth `tokenProvider` of your own that
+    ///     never returns. Must be between 1 second and 24 hours.
     /// - Returns: An open ``RouterRealtimeSession``. Keep a reference to it: releasing it closes
     ///   the session.
     /// - Throws: ``ComfyError``:

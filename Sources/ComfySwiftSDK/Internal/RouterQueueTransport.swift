@@ -1019,8 +1019,8 @@ extension RouterTransport {
             try await transport.applyAuth(to: &request)
             guard !Task.isCancelled else { throw ComfyError.cancelled }
 
-            // Sampled AFTER `applyAuth`, which may fire a proactive OAuth refresh this deadline
-            // does not bound — the same reason `collect` samples here rather than above.
+            // Sampled AFTER `applyAuth`, which may spend part of the budget on a proactive OAuth
+            // refresh — the same reason `collect` samples here rather than above.
             let sendBudget = Self.seconds(ContinuousClock.now.duration(to: deadline))
             guard sendBudget > 0 else { throw ComfyError.timeout }
             request.timeoutInterval = sendBudget
