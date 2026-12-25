@@ -55,6 +55,10 @@ internal actor RouterTransport {
     /// would cost 32 seconds of sleeping in the suite.
     internal let maximumAttempts: Int
 
+    /// Awaited between recording a handoff and returning it, so a test can let the deadline win
+    /// there. `nil` in production.
+    private let handoffRecognized: (@Sendable () async -> Void)?
+
     /// Refuses every redirect on the run route. Stateless, so one shared instance serves every
     /// attempt.
     internal static let redirectRefusal = RouterRedirectRefusal()
@@ -123,12 +127,14 @@ internal actor RouterTransport {
         session: URLSession,
         baseURL: URL,
         transport: Transport,
-        maximumAttempts: Int = RouterTransport.defaultMaximumAttempts
+        maximumAttempts: Int = RouterTransport.defaultMaximumAttempts,
+        handoffRecognized: (@Sendable () async -> Void)? = nil
     ) {
         self.session = session
         self.baseURL = baseURL
         self.transport = transport
         self.maximumAttempts = maximumAttempts
+        self.handoffRecognized = handoffRecognized
     }
 
     // MARK: - Model ID
@@ -479,17 +485,26 @@ internal actor RouterTransport {
         // through the loop and has to spend the same budget. The shared helper is left with
         // no deadline of its own so the ComfyUI workflow surface keeps using it unchanged —
         // see `withWallClockDeadline` for the one await this placement cannot pre-empt.
-        let answer = try await Self.withWallClockDeadline(deadline) {
-            try await self.transport.withAuthRetry {
-                try await self.collect(
-                    url: url,
-                    body: body,
-                    respondAsync: respondAsync,
-                    idempotencyKey: idempotencyKey,
-                    deadline: deadline,
-                    attempts: attempts
-                )
+        let answer: RunAnswer
+        do {
+            answer = try await Self.withWallClockDeadline(deadline) {
+                try await self.transport.withAuthRetry {
+                    try await self.collect(
+                        url: url,
+                        body: body,
+                        respondAsync: respondAsync,
+                        idempotencyKey: idempotencyKey,
+                        deadline: deadline,
+                        attempts: attempts
+                    )
+                }
             }
+        } catch ComfyError.timeout {
+            // The race keeps only its first outcome, so a deadline that lands just after the
+            // `202` was read discards the answer. The queue has the run by then, and its id may
+            // be all the caller can collect it with, so the handoff is taken from `attempts`.
+            guard let handoff = attempts.handoff else { throw ComfyError.timeout }
+            answer = .handedOff(handoff)
         }
 
         switch answer {
@@ -726,6 +741,8 @@ internal actor RouterTransport {
             // A `202` that is not a handoff, or names no usable queue id, falls through to the
             // mapping: its `RouterError` carries the key the caller recovers under.
             if http.statusCode == 202, let handoff = Self.runHandoff(headers: headers, body: data) {
+                attempts.handoff = handoff
+                await handoffRecognized?()
                 return .handedOff(handoff)
             }
 
@@ -1138,6 +1155,10 @@ internal final class AttemptCounter {
     /// been read yet in this pass — the run can still fail with an error naming the
     /// `Idempotency-Key`, leaving the generation collectable, rather than a bare `.timeout`.
     internal var lastRouterError: RouterError?
+
+    /// The queue handoff a `202` described, recorded as soon as it is read so that it survives
+    /// the deadline winning the race against the answer that carries it.
+    internal var handoff: RouterTransport.RunHandoff?
 
     internal init() {}
 }

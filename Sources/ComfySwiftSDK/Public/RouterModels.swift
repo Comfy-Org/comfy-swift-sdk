@@ -241,6 +241,14 @@ public struct RouterModels: Sendable {
     /// Re-running under the key of a run that was handed off collects that same run, whether or
     /// not the re-run opts in, so a call that did not opt in can also be answered from the queue.
     ///
+    /// **The key, or the handle, finds the run; it does not guarantee the output is still there.**
+    /// Router keeps a queued result for a limited time, and for a workspace with zero data
+    /// retention removes it shortly after the first download. If the app is interrupted after
+    /// that download but before it saved the output, a re-run under the key or
+    /// ``RouterRequestHandle/result(timeout:)`` can throw ``ComfyError/router(_:)`` with
+    /// ``RouterErrorType/resultExpired``. That is permanent, so save the output as soon as this
+    /// call returns.
+    ///
     /// - Parameters:
     ///   - model: The canonical model ID, exactly two `/`-separated segments —
     ///     `"bfl/flux-2-pro"`. The `{provider}/{model}/{variant}` form is not addressable on

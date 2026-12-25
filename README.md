@@ -336,6 +336,8 @@ do {
 
 `timeout:` bounds the whole call here too, polling included, where the Python SDK polls an opted-in run without a limit; raise it for a model that can outlast the default. The queue is always read at least once, and downloading a finished output gets at least 60 seconds even if that overruns `timeout:`. Nothing is cancelled when time runs out; call `underlying.handle.cancel()` if you want that. Re-running under the key of a run that was handed off collects that same run, whether or not the re-run passes `respondAsync:`.
 
+The key, or the handle, finds the run; it does not guarantee the output is still there. Router keeps a queued result for a limited time, and for a workspace with zero data retention removes it shortly after the first download. An app interrupted after that download but before saving the output can get a permanent `resultExpired` (`410`) when it collects again, so save the output as soon as `run` returns.
+
 **On iOS, persist the key before you await.** The SDK's session is a foreground default session, and iOS does not keep one alive across app suspension — a run that was in flight when the app suspended is not resumed for you. Pass your own `idempotencyKey:` so you hold it up front, persist it, and on relaunch call `run(..., idempotencyKey:)` again with that same key to collect the replay. Wrapping the call in `beginBackgroundTask(expirationHandler:)` buys the OS grace period for short runs; it is not a substitute for persisting the key.
 
 Re-running with the same `input` produces byte-identical request bytes across app launches — the SDK serialises with sorted keys precisely so that a relaunch collects the replay instead of tripping the `409 invalid_input` that a re-used key with a *differing* request earns.

@@ -2366,6 +2366,54 @@ struct RouterRunTests {
         #expect(log.entries.map { $0.url?.path } == [Self.statusPath, Self.resultPath])
     }
 
+    @Test("a deadline that lands after the 202 was read, but before it was returned, keeps the handoff", arguments: [true, false])
+    func a_deadline_winning_over_a_recognized_handoff_keeps_it(finished: Bool) async throws {
+        let log = RequestLog()
+        installHandoffStub(
+            run: [Stub(202, headers: Self.preferenceApplied, body: Self.handoffBody)],
+            status: [Stub(200, body: #"{"request_id":"queue-1","status":"\#(finished ? "COMPLETED" : "IN_PROGRESS")"}"#)],
+            log: log
+        )
+        defer { TestURLProtocol.uninstall() }
+
+        let recognized = Counter()
+        let session = TestURLProtocol.makeStubSession()
+        let transport = RouterTransport(
+            session: session,
+            baseURL: RouterModels.defaultBaseURL,
+            transport: Transport(session: session, baseURL: Self.cloudBaseURL, credential: .apiKey(Self.apiKey)),
+            // Holds the answer until the race cancels it, so the timer always wins.
+            handoffRecognized: {
+                recognized.increment()
+                try? await Task.sleep(for: .seconds(60))
+            }
+        )
+        func run() async throws -> RouterRunResult {
+            try await transport.run(
+                path: RouterTransport.parseModelId(Self.modelId),
+                model: Self.modelId,
+                body: Data("{}".utf8),
+                respondAsync: true,
+                idempotencyKey: "key-1",
+                timeout: 1
+            )
+        }
+
+        if finished {
+            let result = try await run()
+            #expect(result.handedOff)
+            #expect(result.data == Data(Self.imageOutput.utf8))
+        } else {
+            let thrown = await capture { try await run() }
+            let handle = try #require(Self.detachedHandle(from: thrown), "got \(String(describing: thrown))")
+            #expect(handle.requestId == "queue-1")
+            #expect(handle.idempotencyKey == "key-1")
+        }
+        #expect(recognized.value == 1)
+        #expect(Self.reads(log, Self.statusPath) == 1)
+        Self.expectSubmittedOnce(log)
+    }
+
     @Test("a 401 while polling refreshes and re-polls without re-sending the POST")
     func a_401_while_polling_does_not_repost() async throws {
         let log = RequestLog()
