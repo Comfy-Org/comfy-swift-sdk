@@ -980,6 +980,7 @@ extension RouterTransport {
         body: Data?,
         idempotencyKey: String?,
         headers extraHeaders: [String: String] = [:],
+        authorization: [String: String]? = nil,
         bypassesCache: Bool = false,
         deadline: ContinuousClock.Instant,
         attempts: AttemptCounter,
@@ -1016,7 +1017,11 @@ extension RouterTransport {
             if let idempotencyKey {
                 request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key")
             }
-            try await transport.applyAuth(to: &request)
+            if let authorization {
+                for (name, value) in authorization { request.setValue(value, forHTTPHeaderField: name) }
+            } else {
+                try await transport.applyAuth(to: &request)
+            }
             guard !Task.isCancelled else { throw ComfyError.cancelled }
 
             // Sampled AFTER `applyAuth`, which may spend part of the budget on a proactive OAuth

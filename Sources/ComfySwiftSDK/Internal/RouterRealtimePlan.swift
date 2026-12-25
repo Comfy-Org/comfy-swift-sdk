@@ -246,6 +246,8 @@ extension RouterTransport {
     ///
     /// The catalog read always uses the client's own credential. With an `idToken` the upgrade
     /// carries that token alone: the server ignores it when a credential header is present.
+    /// Without one, the read and the upgrade carry the same credential, and a `401` to either is
+    /// thrown as ``ComfyError/authInvalid`` for the caller to refresh and start again.
     ///
     /// The request holds a credential in its headers, so it must never be logged or described.
     ///
@@ -261,12 +263,17 @@ extension RouterTransport {
         // Before the read, so a caller's mistake costs no round trip.
         try RouterRealtimePlan.validate(idToken: idToken, protocols: protocols)
 
-        // The upgrade's credential, taken before the read: a sign-in that lands during the read
-        // must not open a billed session under the new account.
-        var authorized = URLRequest(url: try Self.routeURL(baseURL: baseURL, template: "/"))
-        if idToken == nil { try await transport.applyAuth(to: &authorized) }
+        // One credential for the read and the upgrade, taken before both: a sign-in that lands
+        // during the read must not open a billed session under the new account, and a token the
+        // read refuses must not go on to the upgrade.
+        var authorization: [String: String]?
+        if idToken == nil {
+            var authorized = URLRequest(url: try Self.routeURL(baseURL: baseURL, template: "/"))
+            try await transport.applyAuth(to: &authorized)
+            authorization = authorized.allHTTPHeaderFields
+        }
 
-        let entry = try await modelEntry(path: path, timeout: timeout)
+        let entry = try await modelEntry(path: path, authorization: authorization, timeout: timeout)
         guard let connection = try RouterRealtimePlan.connection(fromEntry: entry) else {
             throw RouterRealtimePlan.refusal(RouterRealtimePlan.unsupportedModelReason)
         }
@@ -279,7 +286,7 @@ extension RouterTransport {
             credential: credential,
             protocols: protocols
         )
-        for (name, value) in authorized.allHTTPHeaderFields ?? [:] {
+        for (name, value) in authorization ?? [:] {
             request.setValue(value, forHTTPHeaderField: name)
         }
         guard !Task.isCancelled else { throw ComfyError.cancelled }

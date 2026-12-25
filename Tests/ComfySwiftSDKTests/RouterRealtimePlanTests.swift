@@ -359,7 +359,7 @@ struct RouterRealtimeUpgradeTests {
         })
         let request = try await upgrade(credential).request
 
-        #expect(log.requests.count == 1)
+        #expect(log.requests.map { $0.value(forHTTPHeaderField: "Authorization") } == ["Bearer \(oauthToken)"])
         #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer \(oauthToken)")
     }
 

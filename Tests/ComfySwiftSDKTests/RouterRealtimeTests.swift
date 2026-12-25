@@ -119,7 +119,13 @@ private func router(_ error: ComfyError?) -> RouterError? { if case .router(let 
 @Suite("RouterRealtime — connect", .serialized)
 struct RouterRealtimeConnectTests {
 
-    private func stubCatalog(auth: [String] = ["x-api-key", "comfy-realtime.v1", "comfy-bearer"]) throws {
+    /// Answers the catalog read, with a `401` for `authorization` when one is given, and the token
+    /// endpoint.
+    private func stubCatalog(
+        auth: [String] = ["x-api-key", "comfy-realtime.v1", "comfy-bearer"],
+        refusing authorization: String? = nil,
+        _ refused: Flag = Flag()
+    ) throws {
         let body = try JSONSerialization.data(withJSONObject: ["realtime": [
             "connect_url": "/v2/rt", "method": "GET", "transport": "websocket", "wire_format": "json",
             "auth": auth, "billing_unit": "per_second", "max_session_seconds": 120,
@@ -127,7 +133,10 @@ struct RouterRealtimeConnectTests {
         let refreshed = Data(#"{"access_token":"new-token","refresh_token":"r2","expires_in":900}"#.utf8)
         TestURLProtocol.install { request in
             let isCatalog = request.url!.path.hasPrefix("/v2/models/")
-            return (HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!,
+            let isRefused = isCatalog && authorization != nil
+                && request.value(forHTTPHeaderField: "Authorization") == authorization
+            if isRefused { refused.raise() }
+            return (HTTPURLResponse(url: request.url!, statusCode: isRefused ? 401 : 200, httpVersion: nil, headerFields: nil)!,
                     isCatalog ? body : refreshed)
         }
     }
@@ -311,6 +320,23 @@ struct RouterRealtimeConnectTests {
             return
         }
         #expect(stillRefused.requests.count == 2)
+    }
+
+    /// The upgrade must carry the refreshed token, not the one the catalog has just refused.
+    @Test(arguments: [nil, idToken] as [String?])
+    func credential_401_from_the_catalog_refreshes_once(idToken: String?) async throws {
+        let refused = Flag()
+        try stubCatalog(refusing: "Bearer old-token", refused)
+        defer { TestURLProtocol.uninstall() }
+        let refreshes = Flag()
+        let factory = Factory { $0.accept() }
+
+        _ = try await connect(factory, credential: refreshable(refreshes), idToken: idToken)
+
+        #expect(refused.count == 1)
+        #expect(refreshes.count == 1)
+        #expect(factory.requests.map { $0.value(forHTTPHeaderField: "Authorization") }
+            == [idToken == nil ? "Bearer new-token" : nil])
     }
 
     @Test func refused_id_token_refreshes_nothing() async throws {
