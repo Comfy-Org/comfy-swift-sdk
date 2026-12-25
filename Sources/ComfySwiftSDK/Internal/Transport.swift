@@ -51,7 +51,7 @@ internal actor Transport {
         guard case .oauthRefreshable(let tokenProvider, _, _, _) = credential else { return nil }
         do {
             return SignInID.of(try await normalizeToken { try await tokenProvider() })
-        } catch ComfyError.authInvalid {
+        } catch ComfyError.authInvalid, ComfyError.authExpired {
             // No access token to compare. The refresh decides whether the user is signed out.
             return nil
         }
@@ -60,9 +60,11 @@ internal actor Transport {
     /// The error for a call on `signIn` that failed with `error`: ``ComfyError/cancelled`` when the
     /// store now holds a different sign-in, so an app that signs out on
     /// ``ComfyError/authExpired`` does not clear the new one. If the store cannot be read, that error
-    /// is returned instead, because nothing then shows whose sign-in `error` is about.
+    /// is returned instead, because nothing then shows whose sign-in `error` is about. A cancelled
+    /// caller gets ``ComfyError/cancelled`` without a read.
     private func failure(_ error: any Error, on signIn: String?) async -> any Error {
-        guard signIn != nil, !Task.isCancelled else { return error }
+        guard signIn != nil else { return error }
+        guard !Task.isCancelled else { return ComfyError.cancelled }
         do {
             return SignInID.differ(signIn, try await currentSignIn()) ? ComfyError.cancelled : error
         } catch let readError {
@@ -205,19 +207,22 @@ internal actor Transport {
             return try await SignInScope.$current.withValue(scope) { try await perform() }
         } catch ComfyError.authInvalid {
             let endedBefore = endedRefreshes
+            // The scope is unbound when no token could be read for the first send. The stored
+            // sign-in then stands in, so this call does not join another sign-in's refresh.
+            var signIn: String?
             repeat {
-                guard !SignInID.differ(scope.signIn, try await currentSignIn()) else {
-                    throw ComfyError.cancelled
-                }
-            } while try await waitOutForeignRefresh(scope.signIn)
+                let stored = try await currentSignIn()
+                guard !SignInID.differ(scope.signIn, stored) else { throw ComfyError.cancelled }
+                signIn = scope.signIn ?? stored
+            } while try await waitOutForeignRefresh(signIn)
             // A refresh for this sign-in that ended during that read counts as this call's one
             // refresh. Starting another would rotate a token that was only just issued.
             if endedRefreshes != endedBefore, let last = lastRefresh,
-               !SignInID.differ(last.signIn, scope.signIn) {
-                if let error = last.error { throw await failure(error, on: scope.signIn) }
+               !SignInID.differ(last.signIn, signIn) {
+                if let error = last.error { throw await failure(error, on: signIn) }
             } else {
                 _ = try await performRefresh(
-                    for: scope.signIn,
+                    for: signIn,
                     refreshProvider: refreshProvider,
                     tokenStore: tokenStore
                 )
@@ -226,7 +231,7 @@ internal actor Transport {
                 // Same scope, so `applyAuth` refuses a sign-in that landed after the refresh.
                 return try await SignInScope.$current.withValue(scope) { try await perform() }
             } catch ComfyError.authInvalid {
-                throw await failure(ComfyError.authExpired, on: scope.signIn)
+                throw await failure(ComfyError.authExpired, on: scope.signIn ?? signIn)
             }
         }
     }

@@ -71,9 +71,10 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
   own `idToken` is never sent again, and still throws `ComfyError.authInvalid` on a `401`. Signing in
   again as the same user also counts as a new sign-in.
   A workflow submit stays with the sign-in that uploaded its images. `subscribe` and a run handed to the
-  queue still use the stored sign-in for each request they make; when a new sign-in stops a `subscribe`,
-  the request is left running rather than cancelled on the server. When one stops a queued run, the run
-  throws a `RouterRequestDetached` (inside `ComfyError.unknown`) carrying the handle.
+  queue still use the stored sign-in for each request they make. When one of those requests gets a `401`
+  after a new sign-in, `subscribe` throws `ComfyError.cancelled` and leaves the queued request running
+  rather than cancelling it on the server, and a queued run throws a `RouterRequestDetached` (inside
+  `ComfyError.unknown`) carrying the handle.
   Sign-ins are told apart by the `fam` claim in the access token; tokens without one behave as before.
 
 [Unreleased]: https://github.com/Comfy-Org/comfy-swift-sdk/compare/0.6.0...HEAD

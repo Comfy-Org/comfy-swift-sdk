@@ -176,8 +176,9 @@ The client follows `store`, so once a new sign-in is saved there, new calls use 
 progress stays with the sign-in it started under: if it gets a `401` and finds a newer sign-in, it throws
 `ComfyError.cancelled` rather than being sent again as the new one, even for the same user. A workflow
 submit and its image uploads count as one request here. A `subscribe`, or a run handed to the queue,
-does not: each of its requests uses the sign-in stored when it is sent. If a new sign-in stops a queued
-run, the error is a `RouterRequestDetached` carrying the handle, as when time runs out.
+does not: each of its requests uses the sign-in stored when it is sent. If a queued run
+stops because one of them got a `401` after a new sign-in, the error is a `RouterRequestDetached`
+carrying the handle, as when time runs out.
 
 Sign-ins are told apart by the `fam` claim in the access token. If either token has no readable `fam`,
 the SDK treats the two as the same sign-in and does not make these checks: a request can be sent again
@@ -489,7 +490,7 @@ Every terminal outcome reads `COMPLETED` on the status route — a provider fail
 
 When the wait times out, the SDK makes one cancellation attempt. `subscribe` throws `ComfyError.timeout`. `subscribeDetaching` tries to collect a verified terminal result within the cleanup budget. It returns the original handle if collection fails, the request is still running, or cancellation was accepted. If the cancellation fails, `subscribeDetaching` throws `ComfyError.unknown` wrapping a `RouterRequestDetached` with the handle and the cancellation error.
 
-Cancelling the calling `Task` still sends one best-effort cancellation and throws `ComfyError.cancelled`. If a new sign-in is what stops the wait, `subscribe` throws the same error but leaves the request running. Use `submit` to save the request handle before waiting if you need to recover it in either case.
+Cancelling the calling `Task` still sends one best-effort cancellation and throws `ComfyError.cancelled`. If a request in the wait gets a `401` after a new sign-in, `subscribe` throws the same error but leaves the queued request running. Later polls just use the new sign-in, so the wait may instead carry on or fail with another error; don't rely on `.cancelled` to detect a new sign-in. Use `submit` to save the request handle before waiting if you need to recover it in either case.
 
 A budget that ran out while the *polls themselves* were failing is the one case that does not cancel: it throws the poll failure rather than `ComfyError.timeout`, and asking the server to abandon a generation that is probably fine, over a link that is evidently down, is not cleanup worth doing. Call `handle.cancel()` yourself if you want it.
 

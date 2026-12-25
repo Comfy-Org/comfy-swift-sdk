@@ -732,6 +732,107 @@ struct SignInScopeTests {
         #expect(sends.events == [Self.token("A"), Self.token("A", "rotated")])
     }
 
+    @Test("a call cancelled as its re-send is refused throws .cancelled, not authExpired")
+    func cancelled_during_refused_resend() async throws {
+        TestURLProtocol.install { Self.rotated($0) }
+        defer { TestURLProtocol.uninstall() }
+
+        let transport = Self.transport(Store(Self.stored("A")), expiresIn: 900)
+        let sends = EventLog()
+        let call = Task {
+            await Self.outcome {
+                try await transport.withAuthRetry {
+                    var request = URLRequest(url: URL(string: "https://cloud.comfy.org/api/queue")!)
+                    try await transport.applyAuth(to: &request)
+                    sends.record("send")
+                    if sends.events.count == 2 { withUnsafeCurrentTask { $0?.cancel() } }
+                    throw ComfyError.authInvalid
+                }
+            }
+        }
+        #expect(await call.value == "ComfyError.cancelled")
+        #expect(sends.events.count == 2)
+    }
+
+    @Test("a call that found no token does not join the previous sign-in's refresh")
+    func call_without_a_token_does_not_join_old_refresh() async throws {
+        let sends = EventLog()
+        let refreshes = EventLog()
+        let refreshStarted = Latch()
+        let gate = Gate()
+        TestURLProtocol.install { request in
+            if Self.isRefresh(request) {
+                let redeemed = Self.redeemed(request)
+                refreshes.record(redeemed)
+                guard redeemed == "refresh-A-1" else { return Self.rotated(request) }
+                refreshStarted.signal()
+                gate.wait()
+                return Self.respond(request, 400, #"{"error":"invalid_grant"}"#)
+            }
+            sends.record(Self.bearer(request))
+            return Self.respond(request, Self.bearer(request) == Self.token("A") ? 401 : 200)
+        }
+        defer { TestURLProtocol.uninstall() }
+
+        let store = Store(Self.stored("A"))
+        let transport = Transport(
+            session: TestURLProtocol.makeStubSession(),
+            baseURL: URL(string: "https://cloud.comfy.org")!,
+            credential: .oauthRefreshable(
+                tokenProvider: {
+                    // Signed out for this one read, and signed in again right after it.
+                    guard let token = try await store.load()?.accessToken else {
+                        store.put(Self.stored("B"))
+                        throw ComfyError.authInvalid
+                    }
+                    return token
+                },
+                refreshProvider: { try await store.load()?.refreshToken ?? "" },
+                tokenStore: { try await store.save(ComfyStoredTokens(
+                    accessToken: $0.accessToken, refreshToken: "refresh-B-rotated",
+                    expiresAt: Date().addingTimeInterval(900)
+                )) },
+                expiryProvider: { Date().addingTimeInterval(900) }
+            )
+        )
+
+        let old = Task { await Self.outcome { try await transport.validateAuth() } }
+        await refreshStarted.wait()
+        store.put(nil)
+        let new = Task { await Self.outcome { try await transport.validateAuth() } }
+        try await Self.waiters(2, on: transport)
+        gate.open()
+
+        #expect(await new.value == "success")
+        #expect(await old.value == "ComfyError.cancelled")
+        #expect(refreshes.events == ["refresh-A-1", "refresh-B-1"])
+        #expect(sends.events == [Self.token("A"), Self.token("B", "rotated")])
+    }
+
+    @Test("a provider that throws authExpired for a lapsed token is still refreshed near expiry")
+    func lapsed_token_is_refreshed() async throws {
+        let sends = EventLog()
+        TestURLProtocol.install { request in
+            if Self.isRefresh(request) { return Self.rotated(request) }
+            sends.record(Self.bearer(request))
+            return Self.respond(request, 200)
+        }
+        defer { TestURLProtocol.uninstall() }
+
+        let transport = Transport(
+            session: TestURLProtocol.makeStubSession(),
+            baseURL: URL(string: "https://cloud.comfy.org")!,
+            credential: .oauthRefreshable(
+                tokenProvider: { throw ComfyError.authExpired },
+                refreshProvider: { "refresh-A-1" },
+                tokenStore: { _ in },
+                expiryProvider: { Date().addingTimeInterval(10) }
+            )
+        )
+        #expect(await Self.outcome { try await transport.validateAuth() } == "success")
+        #expect(sends.events == [Self.token("A", "rotated")])
+    }
+
     // MARK: - SignInID
 
     @Test("SignInID.of reads fam, and is nil for anything else")
