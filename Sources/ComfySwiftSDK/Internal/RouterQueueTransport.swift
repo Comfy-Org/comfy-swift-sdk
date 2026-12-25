@@ -421,8 +421,8 @@ extension RouterTransport {
         return UUID(uuidString: returnedId) == original
     }
 
-    /// Bound the cleanup waiter even when a shared OAuth refresh does not
-    /// cooperate with cancellation. The operation is cancelled on exit;
+    /// Bound the cleanup waiter even when a caller-supplied credential closure
+    /// does not cooperate with cancellation. The operation is cancelled on exit;
     /// the shared refresh itself is left alone for its other waiters.
     private static func withRecoveryDeadline<T: Sendable>(
         _ deadline: ContinuousClock.Instant,
@@ -980,6 +980,7 @@ extension RouterTransport {
         body: Data?,
         idempotencyKey: String?,
         headers extraHeaders: [String: String] = [:],
+        authorization: [String: String]? = nil,
         bypassesCache: Bool = false,
         deadline: ContinuousClock.Instant,
         attempts: AttemptCounter,
@@ -1016,11 +1017,15 @@ extension RouterTransport {
             if let idempotencyKey {
                 request.setValue(idempotencyKey, forHTTPHeaderField: "Idempotency-Key")
             }
-            try await transport.applyAuth(to: &request)
+            if let authorization {
+                for (name, value) in authorization { request.setValue(value, forHTTPHeaderField: name) }
+            } else {
+                try await transport.applyAuth(to: &request)
+            }
             guard !Task.isCancelled else { throw ComfyError.cancelled }
 
-            // Sampled AFTER `applyAuth`, which may fire a proactive OAuth refresh this deadline
-            // does not bound — the same reason `collect` samples here rather than above.
+            // Sampled AFTER `applyAuth`, which may spend part of the budget on a proactive OAuth
+            // refresh — the same reason `collect` samples here rather than above.
             let sendBudget = Self.seconds(ContinuousClock.now.duration(to: deadline))
             guard sendBudget > 0 else { throw ComfyError.timeout }
             request.timeoutInterval = sendBudget
@@ -1106,7 +1111,8 @@ extension RouterTransport {
 /// share that case.
 internal struct RouterInvalidResponseError: LocalizedError, Equatable {
 
-    /// Which route answered — `"submit"`, `"status"`, `"catalog"`, `"model"` or `"schema"`.
+    /// Which route answered — `"submit"`, `"status"`, `"catalog"`, `"model"`, `"schema"`
+    /// or `"realtime"`.
     internal let route: String
 
     /// What was wrong with it, in SDK terms. Never response text: the body is

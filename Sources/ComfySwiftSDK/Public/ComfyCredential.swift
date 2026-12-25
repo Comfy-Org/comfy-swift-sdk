@@ -6,7 +6,7 @@ public typealias OAuthTokenProvider = @Sendable () async throws -> String
 /// Provides the current refresh token. Never called concurrently; never log the returned value.
 public typealias OAuthRefreshProvider = @Sendable () async throws -> String
 
-/// Receives a fresh token pair after a successful silent refresh, for the caller to persist. Throw only on genuine persistence failure, and throw `ComfyError.unknown(underlying:)` rather than `.authInvalid`.
+/// Receives a fresh token pair after a successful silent refresh, for the caller to persist. On a persistence failure throw `ComfyError.unknown(underlying:)`, never `.authInvalid`. Can be called after the request that started the refresh was cancelled or timed out, so do not write over a session the user has since signed out of or replaced: compare and save in one step that no other write can interrupt, and throw `ComfyError.authExpired` (signed out) or `ComfyError.cancelled` (replaced) when you skip the write. Returning normally lets the waiting requests continue with the new token.
 public typealias OAuthTokenStore = @Sendable (OAuthTokenResponse) async throws -> Void
 
 /// Returns the stored access-token expiry, or `nil` if none is stored. Must not block; `nil` is treated as already expired.

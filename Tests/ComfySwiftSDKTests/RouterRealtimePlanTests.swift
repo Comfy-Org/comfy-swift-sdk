@@ -333,9 +333,9 @@ struct RouterRealtimeUpgradeTests {
         let log = try install(entry: ["realtime": block()])
         defer { TestURLProtocol.uninstall() }
 
-        // Cancels the calling task once the catalog read is done, then still returns a token.
+        // Cancels the calling task, then still returns a token.
         let credential = ComfyCredential.oauth(tokenProvider: {
-            if !log.requests.isEmpty { withUnsafeCurrentTask { $0?.cancel() } }
+            withUnsafeCurrentTask { $0?.cancel() }
             return oauthToken
         })
         let error = await Task {
@@ -346,7 +346,21 @@ struct RouterRealtimeUpgradeTests {
             Issue.record("expected .cancelled")
             return
         }
-        #expect(log.requests.count == 1)
+        #expect(log.requests.isEmpty)
+    }
+
+    /// Otherwise the session would open, and be billed, under the account signed in meanwhile.
+    @Test func a_sign_in_during_the_read_does_not_change_the_upgrades_account() async throws {
+        let log = try install(entry: ["realtime": block()])
+        defer { TestURLProtocol.uninstall() }
+
+        let credential = ComfyCredential.oauth(tokenProvider: {
+            log.requests.isEmpty ? oauthToken : "other-account"
+        })
+        let request = try await upgrade(credential).request
+
+        #expect(log.requests.map { $0.value(forHTTPHeaderField: "Authorization") } == ["Bearer \(oauthToken)"])
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer \(oauthToken)")
     }
 
     @Test func id_token_mode_sends_no_credential_header() async throws {

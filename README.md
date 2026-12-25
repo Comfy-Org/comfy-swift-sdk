@@ -36,6 +36,7 @@ no Combine — just structured concurrency. It powers the **Comfy Go** iOS app.
 - **Run a Comfy Router model** — `client.models.run("bfl/flux-2-pro", input: [...])`, one synchronous call, idempotency-keyed
 - **Queue a Comfy Router model** — `client.models.submit` / `subscribe` / `handle`, poll-authoritative queued delivery with an event stream
 - **Discover Comfy Router models** — `client.models.list()` walks the live catalog, `client.models.schema(_:etag:)` reads one model's schemas
+- **Talk to a realtime Comfy Router model** — `client.realtime.connect("google/genie-4")`, a live two-way WebSocket session
 
 ## Requirements
 
@@ -170,6 +171,11 @@ let client = try await ComfyAuth.signIn(presenter: WebAuthPresenter(), store: my
 `ComfyAuth.restoreClient(store:)` rebuilds the same refreshable client without re-prompting, and
 `ComfyAuth.signOut(store:)` clears it. Prefer a non-default `OAuthClientConfig`? Pass it as the
 `config:` argument and it is threaded through the exchange and every silent refresh.
+
+A token refresh can finish after the user has signed out or switched account. To keep it from writing
+over that change, implement `ComfyTokenStore.save(_:replacing:)` as a single step. The default loads
+and then saves, which leaves a short gap between the two. `KeychainTokenStore` has no such gap within
+one process.
 
 The default config, `.comfyIOS`, requests Comfy Cloud access. `.comfyIOSRouter` requests Comfy Router
 access (`comfy-router:models:read` and `comfy-router:models:invoke`) instead, and works only once the
@@ -356,7 +362,7 @@ for try await model in client.models.list() where !model.isRealtime {
 
 `list()` sends nothing until you iterate it, then follows the catalog page by page to its end. For a "load more" button, read one page at a time with `list(cursor:limit:).page()`, which returns `data`, `hasMore`, `nextCursor`, the `limit` actually served and `requestId`. The server defaults to 20 models a page and clamps above 100. A short page does not mean the catalog has ended; only `hasMore == false` does. Each entry also carries `billing`, `schemaEtag` and `isRealtime` — a realtime model cannot be passed to `run` — and `fields` holds the whole entry as the server sent it.
 
-A realtime model's connection details are under `fields["realtime"]`: the path that opens a session, its transport and message encoding, the credentials it accepts, and its billing unit and session cap. `RouterRealtimeConnection` is the typed form of that block. The SDK cannot open a realtime session yet, and no public call returns the type yet.
+A realtime model's connection details are under `fields["realtime"]`: the path that opens a session, its transport and message encoding, the credentials it accepts, and its billing unit and session cap. `RouterRealtimeConnection` is the typed form of that block. [`client.realtime.connect`](#comfy-router--realtime-sessions-clientrealtime) reads it for you.
 
 `schema(_:)` returns one model's input and output schemas as an OpenAPI document. Store its `etag` and pass it back to skip the download while nothing has changed:
 
@@ -480,6 +486,48 @@ A budget that ran out while the *polls themselves* were failing is the one case 
 `submit` accepts a `200`, `201` or `202` as an acceptance — what actually proves one is the `request_id` in the body, and a `2xx` without one throws rather than handing back a handle that addresses nothing. Each `submit` call mints one fresh lowercase-UUID `Idempotency-Key` and every re-send *inside that call* reuses it, so a `409 concurrency_limit_exceeded` collects the enqueue already in flight rather than queueing a second run. Pass `idempotencyKey:` to supply your own. A result collected through a handle that `client.models.handle(_:requestId:)` rebuilt reports `result.idempotencyKey == nil` — that handle never made a submit, so there is no key it could report.
 
 The Router contract is vendored at [`spec/router-openapi.yaml`](spec/router-openapi.yaml) and pinned by `Scripts/contract/check_router_contract.py`, separately from the ComfyUI contract the workflow surface uses.
+
+## Comfy Router — realtime sessions (`client.realtime`)
+
+A realtime model talks both ways over one open connection. `connect` looks the model up in the catalog, opens the WebSocket it names, and returns once the server has accepted it:
+
+```swift
+let session = try await client.realtime.connect("google/genie-4")
+defer { session.close() }
+
+try await session.send(Data(encodedMessage))   // or send("…") for text
+for try await frame in session.frames {
+    switch frame {
+    case .text(let json): handle(json)
+    case .data(let bytes): handle(bytes)
+    }
+}
+if let end = session.closeInfo, end.code != .normal {
+    print("ended early:", end)
+}
+```
+
+**Messages.** `session.connection.wireFormat` says how the model encodes messages: `json` sessions use text frames and `msgpack` sessions use data frames. The SDK bundles no codec. `receive()` reads one message at a time if you would rather not loop, and cancelling it loses nothing. One message may be up to 16 MiB, enough for uncompressed 1080p video frames; a larger one ends the session.
+
+**Billing.** An open session is billed in `session.connection.billingUnit`, normally per second, for up to `maxSessionSeconds`. When billing starts depends on the model. Close the session as soon as you are done. Releasing it closes it too, but a task that is still reading keeps it open. The SDK does not repeat a refused upgrade, except once after refreshing an OAuth token the server answered with a `401`.
+
+**One at a time.** A workspace can hold one live session. A second is refused with a `429`, `.concurrencyLimitExceeded`. Router can take a moment to release a session that has just closed, so wait (for `retryAfter`, when it is set) and connect again.
+
+**How it ended.** The loop ends without throwing however the session ended, so check `closeInfo`:
+
+| `closeInfo.code` | Meaning |
+| --- | --- |
+| `.normal` (1000) | Finished, reached its time cap, or you closed it |
+| `.policyViolation` (1008) | A message you sent broke the model's rules |
+| `.upstreamError` (1011) | The model reported an error |
+| `.serviceRestart` (1012) | The server is restarting; open a new session |
+| `.noCloseFrame` (1006) | The connection was lost |
+
+Other codes can appear, since Router passes the model's own through. A close by the server is noticed by reading, so keep reading while the session is open.
+
+**Refusals.** A refused upgrade throws `ComfyError.router` with the usual `errorType`, `requestId` and `retryAfter`. `URLSession` does not expose the body of a refused upgrade, so `detail` is only the HTTP status, and causes that share an `errorType` cannot be told apart. A redirect is refused rather than followed. A model that is not realtime throws `ComfyError.serverRejected(reason: .other("realtime_unsupported_model"))` before any socket opens, and one that needs WebRTC or an HTTP `POST` throws `"realtime_unsupported_transport"`.
+
+`timeout:` covers the catalog read and the handshake, 30 seconds by default, and never the open session. Pass `idToken:` to open the session as a signed-in Firebase user in place of the client's credential.
 
 ## Rate limits
 

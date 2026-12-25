@@ -483,8 +483,7 @@ internal actor RouterTransport {
         //
         // Outside `withAuthRetry`, because the 401 re-send it performs is a second trip
         // through the loop and has to spend the same budget. The shared helper is left with
-        // no deadline of its own so the ComfyUI workflow surface keeps using it unchanged —
-        // see `withWallClockDeadline` for the one await this placement cannot pre-empt.
+        // no deadline of its own, so the ComfyUI workflow surface can keep using it.
         let answer: RunAnswer
         do {
             answer = try await Self.withWallClockDeadline(deadline) {
@@ -568,12 +567,9 @@ internal actor RouterTransport {
     /// group awaits both children before the `throw` leaves its scope, which is what makes
     /// "the in-flight request is cancelled" true rather than "a detached request is still
     /// running somewhere". Every await inside `collect` is cancellable, so the request-shaped
-    /// cases stop at the deadline. The one that does not is
-    /// ``Transport``'s OAuth refresh: it coalesces concurrent refreshes behind ONE unstructured
-    /// `Task` and awaits its `value`, which by design does not end when a single waiter is
-    /// cancelled — so a `refreshProvider` that never returns still holds `run` open past the
-    /// deadline. Bounding that belongs to the shared helper, not here; giving `withAuthRetry`
-    /// a deadline of its own would change it for the ComfyUI workflow surface too.
+    /// cases stop at the deadline. So does the wait on ``Transport``'s OAuth refresh: concurrent
+    /// refreshes share ONE unstructured `Task`, and a cancelled caller stops waiting for it while
+    /// the refresh itself carries on for the others.
     ///
     /// - Throws: ``ComfyError/timeout`` at the deadline, or whatever `operation` threw.
     internal static func withWallClockDeadline<T: Sendable>(
@@ -675,9 +671,9 @@ internal actor RouterTransport {
 
             // Sampled AFTER `applyAuth`, not before it. `applyAuth` is not free: in
             // `oauthRefreshable` mode it may fire the proactive refresh, and in `.oauth` mode
-            // it awaits a caller-supplied `tokenProvider` closure — round trips this deadline
-            // does not bound. Reading `remaining` before that await and stamping it on the
-            // request would hand the POST a bound generated before an unbounded wait, so a slow
+            // it awaits a caller-supplied `tokenProvider` closure — round trips that
+            // spend this budget. Reading `remaining` before that await and stamping it on the
+            // request would hand the POST a bound generated before that wait, so a slow
             // refresh would still fire a billable request after the caller's wall-clock budget
             // had passed, carrying an over-generous idle timeout. Re-guarded here for the same
             // reason the top of the loop is guarded.

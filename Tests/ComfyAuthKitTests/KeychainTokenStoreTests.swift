@@ -107,6 +107,28 @@ struct KeychainTokenStoreTests {
     }
 
     @Test(
+        "conditional save writes only over the refresh token it was given",
+        .enabled(if: KeychainTokenStoreTests.keychainAvailable)
+    )
+    func conditionalSave() async throws {
+        let store = isolatedStore()
+        func tokens(_ name: String) -> ComfyStoredTokens {
+            ComfyStoredTokens(
+                accessToken: name, refreshToken: name, expiresAt: Date(timeIntervalSince1970: 1_000_000_000)
+            )
+        }
+        do {
+            #expect(try await store.save(tokens("b"), replacing: "a") == false)
+            #expect(try await store.load() == nil)
+            try await store.save(tokens("a"))
+            #expect(try await store.save(tokens("b"), replacing: "a"))
+            #expect(try await store.save(tokens("c"), replacing: "a") == false)
+            #expect(try await store.load()?.accessToken == "b")
+        }
+        try? await store.clear()
+    }
+
+    @Test(
         "clear removes the stored triple",
         .enabled(if: KeychainTokenStoreTests.keychainAvailable)
     )

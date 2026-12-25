@@ -18,7 +18,9 @@ internal actor Transport {
         return false
     }
 
-    private var pendingRefreshTask: Task<OAuthTokenResponse, Error>?
+    private var isRefreshing = false
+    /// One entry per caller waiting on the running refresh. A caller that gives up removes its own.
+    private(set) var refreshWaiters: [RouterRealtimeOneShot<OAuthTokenResponse>] = []
 
     private let proactiveRefreshMargin: TimeInterval = 60.0
 
@@ -36,23 +38,44 @@ internal actor Transport {
         self.projectId = projectId
     }
 
+    /// Refreshes the tokens once for every caller waiting at the same time.
+    ///
+    /// Cancelling a caller ends only that caller's wait, with ``ComfyError/cancelled``. The refresh
+    /// itself carries on: others may be waiting on it, and its rotated token must still be stored.
+    /// The refresh is the only task, so callers that give up leave nothing suspended behind them.
     private func performRefresh(
         refreshProvider: @escaping OAuthRefreshProvider,
         tokenStore: @escaping OAuthTokenStore
     ) async throws -> OAuthTokenResponse {
-        if let existing = pendingRefreshTask {
-            return try await existing.value
+        let waiter = RouterRealtimeOneShot<OAuthTokenResponse>()
+        refreshWaiters.append(waiter)
+        defer { refreshWaiters.removeAll { $0 === waiter } }
+        if !isRefreshing {
+            isRefreshing = true
+            Task {
+                let result: Result<OAuthTokenResponse, any Error>
+                do {
+                    let executor = OAuthTokenRefreshExecutor(session: self.session)
+                    let refreshToken = try await refreshProvider()
+                    let newTokens = try await executor.refresh(using: refreshToken, config: self.oauthConfig)
+                    try await tokenStore(newTokens)
+                    result = .success(newTokens)
+                } catch {
+                    result = .failure(error)
+                }
+                self.finishRefresh(result)
+            }
         }
-        let task = Task<OAuthTokenResponse, Error> {
-            let executor = OAuthTokenRefreshExecutor(session: self.session)
-            let refreshToken = try await refreshProvider()
-            let newTokens = try await executor.refresh(using: refreshToken, config: self.oauthConfig)
-            try await tokenStore(newTokens)
-            return newTokens
-        }
-        pendingRefreshTask = task
-        defer { pendingRefreshTask = nil }
-        return try await task.value
+        return try await waiter.value()
+    }
+
+    /// Called by the refresh and not by a caller, who may stop waiting first: a second refresh
+    /// started meanwhile would spend the same refresh token twice.
+    private func finishRefresh(_ result: Result<OAuthTokenResponse, any Error>) {
+        isRefreshing = false
+        let waiters = refreshWaiters
+        refreshWaiters = []
+        for waiter in waiters { waiter.settle(result) }
     }
 
     private func refreshIfNearExpiry(
