@@ -66,7 +66,7 @@ extension ComfyStoredTokens: CustomStringConvertible, CustomDebugStringConvertib
 ///
 /// Implement this over whatever secure storage the app uses (Keychain, an encrypted file, a
 /// test-only in-memory box). The SDK reads through ``load()`` on every token access, writes back
-/// through ``save(_:)`` after each silent refresh, and wipes through ``clear()`` on sign-out.
+/// through ``save(_:replacing:)`` after each silent refresh, and wipes through ``clear()`` on sign-out.
 ///
 /// Implementations must be safe to call concurrently. The stored tokens are secrets and must never
 /// be logged.
@@ -80,13 +80,34 @@ public protocol ComfyTokenStore: Sendable {
 
     /// Persists a fresh token triple, replacing any previously stored tokens.
     ///
-    /// Called by the SDK after a successful silent refresh. A thrown error is treated as a genuine
+    /// Called by the SDK after a sign-in, and after a successful silent refresh by the default
+    /// ``save(_:replacing:)``. A thrown error is treated as a genuine
     /// persistence failure by ``ComfyAuth/restoreClient(store:config:clientIdentity:usageSource:)`` and surfaced as
     /// ``ComfyError/unknown(underlying:)`` — never as an auth error.
     func save(_ tokens: ComfyStoredTokens) async throws
 
+    /// Persists `tokens` only if the stored refresh token is still `refreshToken`, and returns
+    /// whether it did.
+    ///
+    /// Called by the SDK after a silent refresh, which can finish after the user has signed out or
+    /// signed in again. The default implementation calls ``load()`` and then ``save(_:)``, so a
+    /// ``clear()`` or another save landing between the two is overwritten. Implement this so that
+    /// no other write to the store can land between the comparison and the save. If other processes
+    /// share the storage, such as an app extension, a lock inside one process does not cover them.
+    func save(_ tokens: ComfyStoredTokens, replacing refreshToken: String) async throws -> Bool
+
     /// Removes any stored tokens. Called by ``ComfyAuth/signOut(store:)``.
     func clear() async throws
+}
+
+extension ComfyTokenStore {
+    /// Compares and then saves in two separate steps. See the protocol requirement for the gap that
+    /// leaves.
+    public func save(_ tokens: ComfyStoredTokens, replacing refreshToken: String) async throws -> Bool {
+        guard try await load()?.refreshToken == refreshToken else { return false }
+        try await save(tokens)
+        return true
+    }
 }
 
 /// Credential glue that turns a ``ComfyTokenStore`` into a ready-to-use, self-refreshing
@@ -96,7 +117,7 @@ public protocol ComfyTokenStore: Sendable {
 /// ``ComfyCredential/oauthRefreshable(tokenProvider:refreshProvider:tokenStore:expiryProvider:)``
 /// over your storage, inject a ``ComfyTokenStore`` and let ``restoreClient(store:config:clientIdentity:usageSource:)`` adapt
 /// it. The returned client owns proactive and 401-triggered refresh; each refresh is written back
-/// through the store's ``ComfyTokenStore/save(_:)``.
+/// through the store's ``ComfyTokenStore/save(_:replacing:)``.
 public enum ComfyAuth {
 
     /// Restores a refreshable ``ComfyCloudClient`` from tokens held in `store`, or returns `nil`
@@ -114,7 +135,12 @@ public enum ComfyAuth {
     /// - the refresh provider reads the current refresh token (throwing
     ///   ``ComfyError/authExpired`` if it has gone missing or empty; a read failure likewise
     ///   surfaces as ``ComfyError/unknown(underlying:)``),
-    /// - the token store persists each refreshed pair via ``ComfyTokenStore/save(_:)``, surfacing a
+    /// - the token store persists each refreshed pair via ``ComfyTokenStore/save(_:replacing:)``. If
+    ///   that finds the store cleared, nothing is saved and the calls waiting on the refresh
+    ///   throw ``ComfyError/authExpired``; if it finds other tokens, they throw
+    ///   ``ComfyError/cancelled``. A sign-out or sign-in after the save is not detected here: a call
+    ///   not yet sent continues with the refreshed token, and a `401` retry is checked again as
+    ///   described below. It surfaces a
     ///   persistence failure as ``ComfyError/unknown(underlying:)`` — never ``ComfyError/authInvalid``,
     ///   so an infrastructure write error is not misreported as expiry,
     /// - the expiry provider reports when the access token lapses, so the SDK can refresh
@@ -160,6 +186,11 @@ public enum ComfyAuth {
 
     /// Signs the session out by clearing all stored tokens.
     ///
+    /// A token refresh can still be running, even after the call that started it was cancelled. A
+    /// client from ``restoreClient(store:config:clientIdentity:usageSource:)`` saves through
+    /// ``ComfyTokenStore/save(_:replacing:)``, which does not write over a cleared store or a newer
+    /// sign-in. A store that keeps the default implementation leaves a short gap in that check.
+    ///
     /// - Parameter store: The token store to wipe.
     /// - Throws: Rethrows any error from ``ComfyTokenStore/clear()``.
     public static func signOut(store: ComfyTokenStore) async throws {
@@ -171,7 +202,7 @@ public enum ComfyAuth {
     /// Internal so the closures' contract — the error each throws, and that a `save` failure maps
     /// to `.unknown` rather than `.authInvalid` — is unit-testable without driving the transport.
     ///
-    /// `initialExpiry` seeds the synchronous expiry cache described on ``ExpiryCache``.
+    /// `initialExpiry` seeds the synchronous expiry cache described on ``LockedBox``.
     static func makeRefreshableCredential(
         store: ComfyTokenStore,
         initialExpiry: Date?
@@ -181,7 +212,10 @@ public enum ComfyAuth {
         // cached in memory instead: seeded from the load that gated `restoreClient`, and refreshed
         // by the `tokenStore` closure on every successful save. Returning `nil` here instead would
         // make the SDK treat the token as always-expired and refresh before *every* request.
-        let expiryCache = ExpiryCache(initialExpiry)
+        let expiryCache = LockedBox<Date?>(initialExpiry)
+        // The refresh token the running refresh is spending. A refresh can outlive the call that
+        // started it, so by the time it saves, the user may have signed out or switched account.
+        let spentRefreshToken = LockedBox<String?>(nil)
         // Storage I/O failures are infrastructure, not credential problems. `Transport.applyAuth`
         // maps any *non*-`ComfyError` thrown by these closures to `.authInvalid` (and
         // `withAuthRetry` escalates a second `.authInvalid` to `.authExpired`), so a raw
@@ -214,6 +248,7 @@ public enum ComfyAuth {
                 guard let tokens = try await loadTokens(), !tokens.refreshToken.isEmpty else {
                     throw ComfyError.authExpired
                 }
+                spentRefreshToken.set(tokens.refreshToken)
                 return tokens.refreshToken
             },
             tokenStore: { response in
@@ -224,7 +259,19 @@ public enum ComfyAuth {
                 // `.cancelled` rather than swallowed into `.unknown`, so a cancelled save unwinds
                 // the task instead of reading as a persistence failure.
                 do {
-                    try await store.save(refreshed)
+                    if let spent = spentRefreshToken.get() {
+                        // Save only over the tokens this refresh started from.
+                        guard try await store.save(refreshed, replacing: spent) else {
+                            // An emptied store means the user signed out. Different tokens mean a
+                            // newer sign-in or refresh owns it. Throwing keeps the waiting calls
+                            // from using the discarded token, or re-sending as the new account.
+                            guard let current = try await store.load() else { throw ComfyError.authExpired }
+                            expiryCache.set(current.expiresAt)
+                            throw ComfyError.cancelled
+                        }
+                    } else {
+                        try await store.save(refreshed)
+                    }
                 } catch {
                     throw mapStoreError(error)
                 }
@@ -237,28 +284,28 @@ public enum ComfyAuth {
     }
 }
 
-/// A thread-safe in-memory cache of the access token's last-known expiry.
+/// A thread-safe value shared by the credential closures.
 ///
-/// Bridges the SDK's synchronous ``OAuthExpiryProvider`` to the async ``ComfyTokenStore``: the
-/// expiry is seeded at restore time and updated on every successful refresh-save, so the proactive
-/// refresh check reads a current value without an async store round-trip.
-private final class ExpiryCache: @unchecked Sendable {
+/// Holding the access token's last-known expiry in one bridges the SDK's synchronous
+/// ``OAuthExpiryProvider`` to the async ``ComfyTokenStore``: it is seeded at restore time and
+/// updated on every refresh, so the proactive refresh check needs no async store round-trip.
+private final class LockedBox<Value: Sendable>: @unchecked Sendable {
     private let lock = NSLock()
-    private var expiresAt: Date?
+    private var value: Value
 
-    init(_ initial: Date?) {
-        self.expiresAt = initial
+    init(_ initial: Value) {
+        self.value = initial
     }
 
-    func get() -> Date? {
+    func get() -> Value {
         lock.lock()
         defer { lock.unlock() }
-        return expiresAt
+        return value
     }
 
-    func set(_ date: Date?) {
+    func set(_ newValue: Value) {
         lock.lock()
         defer { lock.unlock() }
-        expiresAt = date
+        value = newValue
     }
 }

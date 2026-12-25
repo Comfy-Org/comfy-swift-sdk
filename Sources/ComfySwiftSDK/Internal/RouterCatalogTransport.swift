@@ -119,14 +119,23 @@ extension RouterTransport {
     }
 
     /// `GET /v2/models/{provider}/{model}` — one model's whole catalog entry.
-    internal func modelEntry(path: ModelPath, timeout: TimeInterval) async throws -> RouterJSON {
+    ///
+    /// - Parameter authorization: Credential headers to send instead of the client's current ones.
+    ///   A `401` to them is thrown as ``ComfyError/authInvalid``, with no refresh here.
+    internal func modelEntry(
+        path: ModelPath,
+        authorization: [String: String]? = nil,
+        timeout: TimeInterval
+    ) async throws -> RouterJSON {
         try Self.validateTimeout(timeout)
         let url = try Self.routeURL(
             baseURL: baseURL,
             template: RouterConstants.modelPathTemplate,
             path: path
         )
-        let response = try await discoveryRead(url: url, timeout: timeout) { $0 == 200 }
+        let response = try await discoveryRead(
+            url: url, authorization: authorization, timeout: timeout
+        ) { $0 == 200 }
         let entry = Self.output(from: response.data)
         guard entry.objectValue != nil else {
             throw Self.invalidResponse(route: "model", detail: "not a readable JSON object")
@@ -233,17 +242,19 @@ extension RouterTransport {
     private func discoveryRead(
         url: URL,
         headers: [String: String] = [:],
+        authorization: [String: String]? = nil,
         timeout: TimeInterval,
         isSuccess: @escaping @Sendable (Int) -> Bool
     ) async throws -> RouteResponse {
         let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
-        return try await execute(deadline: deadline) { attempts in
+        let read: @Sendable (AttemptCounter) async throws -> RouteResponse = { attempts in
             try await self.perform(
                 url: url,
                 method: "GET",
                 body: nil,
                 idempotencyKey: nil,
                 headers: headers,
+                authorization: authorization,
                 // These are the only Router responses that declare `Cache-Control`. Left to the
                 // session's `URLCache`, one could be stored on disk and answered from there —
                 // including, since the cache is keyed by URL, to another credential.
@@ -255,5 +266,9 @@ extension RouterTransport {
                 isSuccess: isSuccess
             )
         }
+        guard authorization != nil else { return try await execute(deadline: deadline, read) }
+        // Not `execute`: its refresh would re-send the same refused headers.
+        let attempts = AttemptCounter()
+        return try await Self.withWallClockDeadline(deadline) { try await read(attempts) }
     }
 }

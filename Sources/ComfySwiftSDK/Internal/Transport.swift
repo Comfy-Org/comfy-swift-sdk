@@ -18,11 +18,11 @@ internal actor Transport {
         return false
     }
 
-    /// The running refresh, shared by every caller on the same sign-in. Cleared by the task itself.
-    private var pendingRefreshTask: Task<OAuthTokenResponse, Error>?
-
-    /// The sign-in `pendingRefreshTask` was started for; `nil` when unknown or none is running.
+    private var isRefreshing = false
+    /// The sign-in the running refresh was started for; `nil` when unknown or none is running.
     private var refreshSignIn: String?
+    /// One entry per caller waiting on the running refresh. A caller that gives up removes its own.
+    private(set) var refreshWaiters: [RouterRealtimeOneShot<OAuthTokenResponse>] = []
 
     private let proactiveRefreshMargin: TimeInterval = 60.0
 
@@ -50,52 +50,66 @@ internal actor Transport {
     /// it ends, and returns `true` so the caller re-reads its state. Returns `false`, without
     /// suspending, when there is none: the caller may then go straight on to `performRefresh`.
     ///
-    /// Cancelling the waiting task does not cut the wait short; it throws ``ComfyError/cancelled``
-    /// once the refresh ends.
+    /// Throws ``ComfyError/cancelled`` as soon as the waiting task is cancelled.
     private func waitOutForeignRefresh(_ signIn: String?) async throws -> Bool {
-        guard let existing = pendingRefreshTask, SignInID.differ(refreshSignIn, signIn) else {
-            return false
-        }
-        _ = try? await existing.value
+        guard isRefreshing, SignInID.differ(refreshSignIn, signIn) else { return false }
+        let waiter = RouterRealtimeOneShot<OAuthTokenResponse>()
+        refreshWaiters.append(waiter)
+        defer { refreshWaiters.removeAll { $0 === waiter } }
+        _ = try? await waiter.value()
         guard !Task.isCancelled else { throw ComfyError.cancelled }
         return true
     }
 
-    /// Joins the running refresh, or starts one, on behalf of a call on `signIn`.
+    /// Refreshes the tokens once for every caller waiting at the same time on `signIn`.
     ///
     /// Call it right after `waitOutForeignRefresh` returns `false`, so it never joins a refresh for
     /// another sign-in. Throws ``ComfyError/cancelled`` if the new tokens belong to a different
     /// sign-in, which happens when one lands before the refresh reads the stored refresh token.
+    ///
+    /// Cancelling a caller ends only that caller's wait, with ``ComfyError/cancelled``. The refresh
+    /// itself carries on: others may be waiting on it, and its rotated token must still be stored.
+    /// The refresh is the only task, so callers that give up leave nothing suspended behind them.
     private func performRefresh(
         for signIn: String?,
         refreshProvider: @escaping OAuthRefreshProvider,
         tokenStore: @escaping OAuthTokenStore
     ) async throws -> OAuthTokenResponse {
-        let task: Task<OAuthTokenResponse, Error>
-        if let existing = pendingRefreshTask {
-            task = existing
-        } else {
-            task = Task<OAuthTokenResponse, Error> {
-                // Cleared here, not by the caller that started it: a waiter can resume before that
-                // caller does, and would otherwise find a finished task still marked as running.
-                defer {
-                    pendingRefreshTask = nil
-                    refreshSignIn = nil
-                }
-                let executor = OAuthTokenRefreshExecutor(session: self.session)
-                let refreshToken = try await refreshProvider()
-                let newTokens = try await executor.refresh(using: refreshToken, config: self.oauthConfig)
-                try await tokenStore(newTokens)
-                return newTokens
-            }
-            pendingRefreshTask = task
+        let waiter = RouterRealtimeOneShot<OAuthTokenResponse>()
+        refreshWaiters.append(waiter)
+        defer { refreshWaiters.removeAll { $0 === waiter } }
+        if !isRefreshing {
+            isRefreshing = true
             refreshSignIn = signIn
+            Task {
+                let result: Result<OAuthTokenResponse, any Error>
+                do {
+                    let executor = OAuthTokenRefreshExecutor(session: self.session)
+                    let refreshToken = try await refreshProvider()
+                    let newTokens = try await executor.refresh(using: refreshToken, config: self.oauthConfig)
+                    try await tokenStore(newTokens)
+                    result = .success(newTokens)
+                } catch {
+                    result = .failure(error)
+                }
+                self.finishRefresh(result)
+            }
         }
-        let tokens = try await task.value
+        let tokens = try await waiter.value()
         guard !SignInID.differ(signIn, SignInID.of(tokens.accessToken)) else {
             throw ComfyError.cancelled
         }
         return tokens
+    }
+
+    /// Called by the refresh and not by a caller, who may stop waiting first: a second refresh
+    /// started meanwhile would spend the same refresh token twice.
+    private func finishRefresh(_ result: Result<OAuthTokenResponse, any Error>) {
+        isRefreshing = false
+        refreshSignIn = nil
+        let waiters = refreshWaiters
+        refreshWaiters = []
+        for waiter in waiters { waiter.settle(result) }
     }
 
     private func refreshIfNearExpiry(

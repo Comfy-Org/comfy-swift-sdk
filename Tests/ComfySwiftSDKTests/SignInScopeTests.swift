@@ -222,10 +222,13 @@ struct SignInScopeTests {
         store.put(Self.stored("B"))
         let new = Task { await Self.outcome { try await transport.validateAuth() } }
         try await Self.settle()
+        #expect(await transport.refreshWaiters.count == 2)
         new.cancel()
-        gate.open()
 
+        // At once, while the refresh is still held, and leaving only the old call's waiter.
         #expect(await new.value == "ComfyError.cancelled")
+        #expect(await transport.refreshWaiters.count == 1)
+        gate.open()
         #expect(await old.value == "ComfyError.authExpired")
         #expect(sends.events.isEmpty)
         #expect(refreshes.events == ["refresh-A-1"])

@@ -35,10 +35,15 @@ import Security
 /// ``service``. Items are written with `kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly` (see the
 /// file header for why). The tokens are secrets and are never logged.
 ///
-/// A `struct` with a single `String` property, so it is trivially `Sendable`, and each `SecItem*`
-/// call is independent and thread-safe — safe to use from the concurrent contexts the SDK reads it
-/// in.
+/// A `struct` with a single `String` property, so it is trivially `Sendable`. Every operation holds
+/// one process-wide lock, so a load never sees half of a save and ``save(_:replacing:)`` is a single
+/// step to every other store in the process. The lock does not reach other processes, such as an app
+/// extension sharing the same Keychain items.
 public struct KeychainTokenStore: ComfyTokenStore {
+
+    /// Shared by every instance, because two stores under one ``service`` use the same items. Never
+    /// held across a suspension.
+    private static let lock = NSLock()
 
     /// Caseless namespace for the three Keychain account strings. All three share ``service``.
     private enum AccountKey {
@@ -94,6 +99,11 @@ public struct KeychainTokenStore: ComfyTokenStore {
     /// missing or an unparseable expiry) is treated as "no usable session" and returns `nil` rather
     /// than a half-populated result.
     public func load() async throws -> ComfyStoredTokens? {
+        try Self.lock.withLock { try readTokens() }
+    }
+
+    /// The body of ``load()``. Call with the lock held.
+    private func readTokens() throws -> ComfyStoredTokens? {
         guard let accessToken = try readValue(forAccount: AccountKey.accessToken),
               let refreshToken = try readValue(forAccount: AccountKey.refreshToken),
               let expiryString = try readValue(forAccount: AccountKey.tokenExpiry),
@@ -116,6 +126,21 @@ public struct KeychainTokenStore: ComfyTokenStore {
     /// state that ``load()`` — which only checks presence/parseability — would return as a
     /// valid-looking but corrupt session.
     public func save(_ tokens: ComfyStoredTokens) async throws {
+        try Self.lock.withLock { try write(tokens) }
+    }
+
+    /// Persists the token triple only if the stored refresh token is still `refreshToken`, and
+    /// returns whether it did. No save or clear in this process can land between the two.
+    public func save(_ tokens: ComfyStoredTokens, replacing refreshToken: String) async throws -> Bool {
+        try Self.lock.withLock {
+            guard try readTokens()?.refreshToken == refreshToken else { return false }
+            try write(tokens)
+            return true
+        }
+    }
+
+    /// The body of ``save(_:)``. Call with the lock held.
+    private func write(_ tokens: ComfyStoredTokens) throws {
         let snapshot = try? currentSnapshot()
         do {
             try saveValue(tokens.accessToken, forAccount: AccountKey.accessToken)
@@ -173,6 +198,11 @@ public struct KeychainTokenStore: ComfyTokenStore {
     /// All three deletions are attempted best-effort before rethrowing the first failure, so a
     /// Keychain error on an early slot does not orphan the remaining sensitive tokens.
     public func clear() async throws {
+        try Self.lock.withLock { try deleteAll() }
+    }
+
+    /// The body of ``clear()``. Call with the lock held.
+    private func deleteAll() throws {
         var firstError: Error?
         for acct in [AccountKey.accessToken, AccountKey.refreshToken, AccountKey.tokenExpiry] {
             do {

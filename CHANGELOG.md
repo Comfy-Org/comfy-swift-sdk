@@ -28,9 +28,16 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
   reason for a refused Router request, when Router sends one.
 - `RouterError.refusalCategory` and `RouterRefusalCategory`: why a synchronous Router run was
   refused on content-policy grounds, when Router says so.
+- `client.realtime.connect(_:idToken:protocols:timeout:)`: opens a live WebSocket session with a
+  Comfy Router realtime model and returns a `RouterRealtimeSession` to send, receive and close.
+  `RouterRealtimeFrame`, `RouterRealtimeClose` and `RouterRealtimeCloseCode` describe its messages
+  and how it ended.
 - `RouterRealtimeConnection`: a typed form of the `realtime` block Comfy Router publishes on a
-  realtime model's catalog entry. Groundwork for opening realtime sessions; nothing in the public
-  API returns it yet.
+  realtime model's catalog entry, available as `RouterRealtimeSession.connection`.
+- `ComfyTokenStore.save(_:replacing:)`: saves refreshed tokens only if the stored refresh token is
+  still the one the refresh used. Existing stores compile unchanged and get a default that loads and
+  then saves; implement it as one step to close the gap between the two. `KeychainTokenStore` does,
+  within one process.
 
 ### Changed
 
@@ -46,6 +53,16 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
 
 ### Fixed
 
+- A call that is waiting for an OAuth token refresh now stops when it is cancelled or its `timeout:`
+  passes, instead of waiting for the refresh to finish. The refresh itself still completes, so the
+  new token is stored and other waiting calls get it.
+- A client from `ComfyAuth.restoreClient` no longer saves refreshed tokens over a store that was
+  cleared or signed in again while the refresh was running. When the save finds such a change, calls
+  waiting on that refresh throw `ComfyError.authExpired` (signed out) or `ComfyError.cancelled` (signed
+  in again) instead of continuing. A change that lands after the save does not stop them, except a new
+  sign-in found by a `401` retry (see the next entry). A store that keeps the default
+  `save(_:replacing:)` can still overwrite a change that lands between its load and its save. If you
+  supply your own `tokenStore` closure, it needs a check of its own.
 - With a refreshable OAuth client, a new sign-in no longer mixes with requests already in progress.
   A call made after the new sign-in no longer joins the previous sign-in's token refresh, so it is not
   sent with the old access token and does not get the old sign-in's `ComfyError.authExpired`. A request
