@@ -75,7 +75,8 @@ public protocol ComfyTokenStore: Sendable {
     /// Returns the currently stored tokens, or `nil` if none are stored.
     ///
     /// Called on every access-token read and refresh, so it must be cheap. A thrown error is
-    /// surfaced to the caller of the SDK operation that triggered the read.
+    /// surfaced to the caller of the SDK operation that triggered the read, except while waiting on a
+    /// request Router has queued, where the caller gets that request's handle instead.
     func load() async throws -> ComfyStoredTokens?
 
     /// Persists a fresh token triple, replacing any previously stored tokens.

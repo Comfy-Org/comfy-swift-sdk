@@ -872,22 +872,22 @@ extension RouterTransport {
                 )
             ))
         } catch {
-            // ONLY the two outcomes where the caller is walking away from a request that is
-            // still running. Every other failure — a provider error, a content refusal, a
+            let handle = RouterRequestHandle(
+                requestId: acknowledgement.requestId,
+                model: model,
+                queuePosition: acknowledgement.queuePosition,
+                idempotencyKey: idempotencyKey,
+                estimate: acknowledgement.estimate,
+                path: path,
+                encodedRequestId: acknowledgement.encodedRequestId,
+                transport: self
+            )
+            // Cancels ONLY for the two outcomes where the caller is walking away from a request that
+            // is still running. Every other failure — a provider error, a content refusal, a
             // cancellation that already took effect — is terminal server-side, so cancelling it
             // would be a pointless round trip on the way out.
             switch error as? ComfyError {
             case .timeout:
-                let handle = RouterRequestHandle(
-                    requestId: acknowledgement.requestId,
-                    model: model,
-                    queuePosition: acknowledgement.queuePosition,
-                    idempotencyKey: idempotencyKey,
-                    estimate: acknowledgement.estimate,
-                    path: path,
-                    encodedRequestId: acknowledgement.encodedRequestId,
-                    transport: self
-                )
                 let recoveryDeadline = ContinuousClock.now.advanced(by: .seconds(Self.bestEffortCancelTimeout))
                 let cancellation = await cancelAfterWait(path: path, encodedRequestId: acknowledgement.encodedRequestId)
                 guard !Task.isCancelled else { throw ComfyError.cancelled }
@@ -926,10 +926,15 @@ extension RouterTransport {
                 case .failure(let cancellationError):
                     throw ComfyError.unknown(underlying: RouterRequestDetached(handle: handle, cancellationError: cancellationError))
                 }
-            // A new sign-in also ends the wait in `.cancelled`, but there the caller has not walked
-            // away, so the generation is left running.
             case .cancelled where Task.isCancelled:
                 _ = await cancelAfterWait(path: path, encodedRequestId: acknowledgement.encodedRequestId)
+            // A new sign-in or a token store error stopped the wait. The caller has not walked away,
+            // so the generation is left running and the caller gets the handle that collects it.
+            case _ where Self.stoppedOnlyTheWait(error):
+                guard detachesOnTimeout else {
+                    throw ComfyError.unknown(underlying: RouterRequestDetached(handle: handle, cancellationError: nil))
+                }
+                return .detached(handle)
             default:
                 break
             }

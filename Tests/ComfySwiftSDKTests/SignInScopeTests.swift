@@ -40,6 +40,7 @@ struct SignInScopeTests {
     private final class Store: ComfyTokenStore, @unchecked Sendable {
         private let lock = NSLock()
         private var tokens: ComfyStoredTokens?
+        private var unreadable = false
         private let afterSave: (@Sendable () async -> Void)?
 
         init(_ tokens: ComfyStoredTokens, afterSave: (@Sendable () async -> Void)? = nil) {
@@ -51,7 +52,15 @@ struct SignInScopeTests {
         /// handler can do it in the middle of a request.
         func put(_ new: ComfyStoredTokens?) { lock.withLock { tokens = new } }
 
-        func load() async throws -> ComfyStoredTokens? { lock.withLock { tokens } }
+        /// Makes every later `load()` throw, as a locked Keychain does.
+        func makeUnreadable() { lock.withLock { unreadable = true } }
+
+        func load() async throws -> ComfyStoredTokens? {
+            try lock.withLock {
+                guard !unreadable else { throw CocoaError(.fileReadUnknown) }
+                return tokens
+            }
+        }
 
         func save(_ new: ComfyStoredTokens) async throws {
             put(new)
@@ -548,18 +557,25 @@ struct SignInScopeTests {
         #expect(sends.events == ["/api/upload/image \(Self.token("A"))"])
     }
 
-    @Test("a new sign-in that stops subscribe leaves the queued request running")
-    func subscribe_stopped_by_sign_in_does_not_cancel() async throws {
+    /// `path` is the queue read that gets the `401`, after a new sign-in lands.
+    @Test(
+        "a new sign-in that stops subscribe leaves the request running and hands back its handle",
+        arguments: ["status", "result"], [true, false]
+    )
+    func subscribe_stopped_by_sign_in_keeps_handle(path stopped: String, detaching: Bool) async throws {
         let sends = EventLog()
         let store = Store(Self.stored("A"))
         TestURLProtocol.install { request in
             let path = request.url?.path ?? ""
-            sends.record("\(request.httpMethod ?? "") \(path.split(separator: "/").last ?? "")")
-            if path.hasSuffix("/status") {
-                store.put(Self.stored("B"))
-                return Self.respond(request, 401)
+            sends.record(request.httpMethod ?? "")
+            if request.httpMethod == "POST" {
+                return Self.respond(request, 201, #"{"request_id":"req-1","status":"IN_QUEUE"}"#)
             }
-            return Self.respond(request, 201, #"{"request_id":"req-1","status":"IN_QUEUE"}"#)
+            if stopped == "result", path.hasSuffix("/status") {
+                return Self.respond(request, 200, #"{"request_id":"req-1","status":"COMPLETED"}"#)
+            }
+            store.put(Self.stored("B"))
+            return Self.respond(request, 401)
         }
         defer { TestURLProtocol.uninstall() }
 
@@ -571,11 +587,23 @@ struct SignInScopeTests {
             projectId: nil,
             session: TestURLProtocol.makeStubSession()
         )
-        let outcome = await Self.outcome {
-            _ = try await client.models.subscribe("bfl/flux-2-pro", input: ["prompt": "a cat"], timeout: 30)
+        var handle: RouterRequestHandle?
+        if detaching {
+            let outcome = try await client.models.subscribeDetaching(
+                "bfl/flux-2-pro", input: ["prompt": "a cat"], timeout: 30
+            )
+            if case .detached(let detached) = outcome { handle = detached }
+        } else {
+            do {
+                _ = try await client.models.subscribe("bfl/flux-2-pro", input: ["prompt": "a cat"], timeout: 30)
+            } catch ComfyError.unknown(let underlying as RouterRequestDetached) {
+                handle = underlying.handle
+            }
         }
-        #expect(outcome == "ComfyError.cancelled")
-        #expect(sends.events == ["POST requests", "GET status"])
+        #expect(handle?.requestId == "req-1")
+        #expect(handle?.idempotencyKey != nil)
+        // One submit, no server-side cancel, and nothing sent again as the new sign-in.
+        #expect(sends.events == (stopped == "status" ? ["POST", "GET"] : ["POST", "GET", "GET"]))
     }
 
     /// `path` is the queue read that gets the `401`, after a new sign-in lands.
@@ -619,6 +647,60 @@ struct SignInScopeTests {
             #expect(underlying.handle.idempotencyKey != nil)
         }
         // One submit, no server-side cancel, and nothing sent again as the new sign-in.
+        #expect(sends.events == (stopped == "status" ? ["POST", "GET"] : ["POST", "GET", "GET"]))
+    }
+
+    @Test(
+        "a store that cannot be read while a request is queued hands back its handle",
+        arguments: ["run", "subscribe", "subscribeDetaching"], ["status", "result"]
+    )
+    func queued_request_keeps_handle_when_store_is_unreadable(call: String, path stopped: String) async throws {
+        let sends = EventLog()
+        let store = Store(Self.stored("A"))
+        TestURLProtocol.install { request in
+            let path = request.url?.path ?? ""
+            sends.record(request.httpMethod ?? "")
+            if request.httpMethod == "POST" {
+                let response = HTTPURLResponse(
+                    url: request.url!, statusCode: call == "run" ? 202 : 201, httpVersion: "HTTP/1.1",
+                    headerFields: ["Content-Type": "application/json", "Preference-Applied": "respond-async"]
+                )!
+                return (response, Data(#"{"request_id":"req-1","status":"IN_QUEUE"}"#.utf8))
+            }
+            if stopped == "result", path.hasSuffix("/status") {
+                return Self.respond(request, 200, #"{"request_id":"req-1","status":"COMPLETED"}"#)
+            }
+            store.makeUnreadable()
+            return Self.respond(request, 401)
+        }
+        defer { TestURLProtocol.uninstall() }
+
+        let models = ComfyCloudClient(
+            credential: ComfyAuth.makeRefreshableCredential(
+                store: store, initialExpiry: Date().addingTimeInterval(900)
+            ),
+            config: .comfyIOSRouter,
+            projectId: nil,
+            session: TestURLProtocol.makeStubSession()
+        ).models
+        let input = ["prompt": "a cat"]
+        var handle: RouterRequestHandle?
+        do {
+            switch call {
+            case "run":
+                _ = try await models.run("bfl/flux-2-pro", input: input, respondAsync: true, timeout: 30)
+            case "subscribe":
+                _ = try await models.subscribe("bfl/flux-2-pro", input: input, timeout: 30)
+            default:
+                if case .detached(let detached) = try await models.subscribeDetaching(
+                    "bfl/flux-2-pro", input: input, timeout: 30
+                ) { handle = detached }
+            }
+        } catch ComfyError.unknown(let underlying as RouterRequestDetached) {
+            handle = underlying.handle
+        }
+        #expect(handle?.requestId == "req-1")
+        #expect(handle?.idempotencyKey != nil)
         #expect(sends.events == (stopped == "status" ? ["POST", "GET"] : ["POST", "GET", "GET"]))
     }
 

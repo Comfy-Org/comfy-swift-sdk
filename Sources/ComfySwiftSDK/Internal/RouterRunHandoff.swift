@@ -116,7 +116,7 @@ extension RouterTransport {
     ///
     /// Nothing is cancelled server-side on any path out. When time runs out the run is still the
     /// queue's, so the caller gets the handle that collects it. The same goes for a new sign-in
-    /// that stops a read.
+    /// or a token store error that stops a read.
     internal func followHandoff(
         _ handoff: RunHandoff,
         path: ModelPath,
@@ -189,12 +189,21 @@ extension RouterTransport {
         )
     }
 
-    /// Whether a queue read that ended in `error` should hand the caller the handle: a transient
-    /// failure, or a ``ComfyError/cancelled`` the caller did not ask for, which is how a new
-    /// sign-in stops a read. The bare error would name neither the request nor a minted key.
+    /// Whether a queue read that ended in `error` should hand the caller of `run` the handle.
     private static func leavesRunCollectable(_ error: any Error) -> Bool {
-        if case ComfyError.cancelled = error { return !Task.isCancelled }
-        return transientPollFailure(error) != nil
+        stoppedOnlyTheWait(error) || transientPollFailure(error) != nil
+    }
+
+    /// Whether `error` stopped a queue read on this side, saying nothing about the request itself:
+    /// a ``ComfyError/cancelled`` the caller did not ask for, which is how a new sign-in stops a
+    /// read, or a ``ComfyError/unknown(underlying:)`` such as a token store error. A response that
+    /// breaks the contract is not one. The bare error would name neither the request nor a minted key.
+    internal static func stoppedOnlyTheWait(_ error: any Error) -> Bool {
+        switch error as? ComfyError {
+        case .cancelled: return !Task.isCancelled
+        case .unknown(let underlying): return !(underlying is RouterInvalidResponseError)
+        default: return false
+        }
     }
 
     /// `error` with the run's key on it when it is a ``RouterError``.
