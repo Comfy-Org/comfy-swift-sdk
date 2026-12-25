@@ -9,6 +9,11 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
 
 ### Added
 
+- `client.models.run(respondAsync: true)`: lets Router hand a long run to its queue instead of
+  holding the connection (`Prefer: respond-async`). The SDK polls for the output and returns the
+  same `RouterRunResult`, whose new `handedOff` says it did. `timeout:` still bounds the whole call;
+  if it elapses after the handoff, the error wraps a `RouterRequestDetached` carrying the handle, and
+  nothing is cancelled. Off by default, when no `Prefer` header is sent.
 - `RateLimited` and `ComfyError.rateLimit`: one typed view of a `rate_limited` refusal, with
   `retryAfter` and `requestId`, whether it came from the workflow surface
   (`ComfyError.rateLimited`) or from Comfy Router (`ComfyError.router`). The errors the SDK throws
@@ -23,6 +28,8 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
 
 ### Changed
 
+- `client.models.run` follows a `202` that replays an earlier handoff under the same
+  `Idempotency-Key`, even without `respondAsync:`, instead of throwing. Any other `202` still throws.
 - `RouterRequestStatus` has a log-safe `description` that reports whether `upstreamDetail` is
   present without printing it.
 
