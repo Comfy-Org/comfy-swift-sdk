@@ -900,7 +900,8 @@ internal actor RouterTransport {
     /// succeeded, and ``RouterRunResult/data`` still carries the bytes byte-for-byte, so a
     /// caller that knows better than this parser can still read them.
     internal static func output(from data: Data) -> RouterJSON {
-        guard !data.isEmpty,
+        let utf8 = RouterErrorMapping.utf8JSON(from: data)
+        guard !utf8.isEmpty,
               // Same hazard as the error path: `RouterJSON(any:)` walks the parsed graph one
               // stack frame per level, and `JSONSerialization` accepts nesting far deeper than
               // that walk survives — so a provider returning a deeply nested output would take
@@ -909,8 +910,8 @@ internal actor RouterTransport {
               // Degrading to `.null` here costs the caller nothing they cannot recover:
               // `RouterRunResult.data` still carries the bytes verbatim, which is already the
               // documented answer for a body this parser cannot represent.
-              !RouterErrorMapping.exceedsDepth(data, limit: RouterErrorMapping.parsedBodyMaxDepth),
-              let parsed = try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
+              !RouterErrorMapping.exceedsDepth(utf8, limit: RouterErrorMapping.parsedBodyMaxDepth),
+              let parsed = try? JSONSerialization.jsonObject(with: utf8, options: [.fragmentsAllowed])
         else { return .null }
         return RouterJSON(any: parsed)
     }

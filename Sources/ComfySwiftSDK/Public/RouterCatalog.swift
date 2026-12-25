@@ -87,12 +87,20 @@ public struct RouterModelList: AsyncSequence, Sendable {
     private let cursor: String?
     private let limit: Int?
     private let timeout: TimeInterval
+    private let maximumPages: Int
 
-    internal init(transport: RouterTransport, cursor: String?, limit: Int?, timeout: TimeInterval) {
+    internal init(
+        transport: RouterTransport,
+        cursor: String?,
+        limit: Int?,
+        timeout: TimeInterval,
+        maximumPages: Int = RouterTransport.maximumPagesPerWalk
+    ) {
         self.transport = transport
         self.cursor = cursor
         self.limit = limit
         self.timeout = timeout
+        self.maximumPages = maximumPages
     }
 
     /// Reads exactly one page — the one `cursor:` names, or the first.
@@ -117,7 +125,8 @@ public struct RouterModelList: AsyncSequence, Sendable {
         /// Every cursor this walk has asked with, so a server that repeats one ends the walk
         /// with an error instead of looping forever.
         private var followed: Set<String>
-        private var consecutiveEmptyPages = 0
+        private var pagesRead = 0
+        private var consecutiveSkippedEntries = 0
         private var buffer: ArraySlice<RouterCatalogModel> = []
         private var isFinished = false
 
@@ -134,11 +143,18 @@ public struct RouterModelList: AsyncSequence, Sendable {
                 // Set before the fetch and cleared only when another page is known to exist, so
                 // a walk that threw stays ended.
                 isFinished = true
+                guard pagesRead < list.maximumPages else {
+                    throw RouterTransport.invalidResponse(
+                        route: "catalog",
+                        detail: "too many pages in one walk"
+                    )
+                }
                 let page = try await list.transport.catalogPage(
                     cursor: cursor,
                     limit: list.limit,
                     timeout: list.timeout
                 )
+                pagesRead += 1
                 if let next = page.nextCursor {
                     guard followed.insert(next).inserted else {
                         throw RouterTransport.invalidResponse(
@@ -146,8 +162,18 @@ public struct RouterModelList: AsyncSequence, Sendable {
                             detail: "next_cursor was already followed"
                         )
                     }
-                    consecutiveEmptyPages = page.data.isEmpty ? consecutiveEmptyPages + 1 : 0
-                    guard consecutiveEmptyPages < RouterTransport.maximumConsecutiveEmptyPages else {
+                    if page.data.isEmpty {
+                        // The contract reads a `limit` below 1 as "use the default".
+                        let pageSize = list.limit.flatMap { $0 >= 1 ? $0 : nil }
+                            ?? RouterTransport.defaultPageSize
+                        consecutiveSkippedEntries += Swift.min(
+                            pageSize, RouterTransport.maximumPageSize
+                        )
+                    } else {
+                        consecutiveSkippedEntries = 0
+                    }
+                    guard consecutiveSkippedEntries
+                        < RouterTransport.maximumConsecutiveSkippedEntries else {
                         throw RouterTransport.invalidResponse(
                             route: "catalog",
                             detail: "too many empty pages in a row"
@@ -168,8 +194,8 @@ public struct RouterModelList: AsyncSequence, Sendable {
 ///
 /// ```swift
 /// let result = try await client.models.schema("bfl/flux-2-pro", etag: cached?.etag)
-/// if let document = result.document {
-///     cached = (document, result.etag)
+/// if let data = result.data {
+///     cached = (data, result.etag)
 /// }
 /// ```
 public struct RouterSchemaResult: Sendable, Equatable {
@@ -177,8 +203,8 @@ public struct RouterSchemaResult: Sendable, Equatable {
     /// The model's input and output schemas, as a standalone OpenAPI document. `nil` exactly
     /// when ``isUnchanged`` is `true`.
     ///
-    /// ``RouterJSON/null`` for a document nested too deeply for ``RouterJSON``; decode ``data``
-    /// instead.
+    /// ``RouterJSON/null`` for a document nested too deeply for ``RouterJSON``. Cache ``data``
+    /// rather than this, so an ``etag`` is never stored with a document that was not kept.
     public let document: RouterJSON?
 
     /// The document byte-for-byte as the server sent it, for a decoder or a cache of your own.
