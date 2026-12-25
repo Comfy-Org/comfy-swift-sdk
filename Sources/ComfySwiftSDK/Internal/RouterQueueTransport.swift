@@ -116,6 +116,8 @@ extension RouterTransport {
         let queuePosition: Int?
         /// The state the server reported — `IN_QUEUE` on a conforming `201`.
         let state: RouterRequestState
+        /// The cost quote the server sent, or `nil` when it sent none this SDK can read.
+        let estimate: RouterCostEstimate?
     }
 
     /// `POST …/requests` — enqueues one run and returns its id.
@@ -176,7 +178,8 @@ extension RouterTransport {
             requestId: rawRequestId,
             encodedRequestId: try Self.validatedRequestId(rawRequestId),
             queuePosition: root["queue_position"].intValue,
-            state: RouterRequestState(rawValue: Self.capped(rawState))
+            state: RouterRequestState(rawValue: Self.capped(rawState)),
+            estimate: RouterCostEstimate(json: root["estimate"])
         )
     }
 
@@ -275,7 +278,7 @@ extension RouterTransport {
     /// Measured in Unicode scalars rather than characters: one extended grapheme cluster can
     /// carry an unbounded run of combining scalars, so a `count`-based cap admits a megabyte of
     /// text under a `count` of 1.
-    private static func capped(_ value: String) -> String {
+    internal static func capped(_ value: String) -> String {
         let scalars = value.unicodeScalars
         guard scalars.count > responseFieldMaxLength else { return value }
         return String(String.UnicodeScalarView(scalars.prefix(responseFieldMaxLength)))
@@ -879,6 +882,7 @@ extension RouterTransport {
                     model: model,
                     queuePosition: acknowledgement.queuePosition,
                     idempotencyKey: idempotencyKey,
+                    estimate: acknowledgement.estimate,
                     path: path,
                     encodedRequestId: acknowledgement.encodedRequestId,
                     transport: self

@@ -9,6 +9,9 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
 
 ### Added
 
+- `RouterRequestHandle.estimate`, `RouterCostEstimate` and `RouterCostEstimateSource`: the
+  list-price cost quote Router sends with a fresh queued submit. `nil` means no quote is
+  available, never "free".
 - `RateLimited` and `ComfyError.rateLimit`: one typed view of a `rate_limited` refusal, with
   `retryAfter` and `requestId`, whether it came from the workflow surface
   (`ComfyError.rateLimited`) or from Comfy Router (`ComfyError.router`). The errors the SDK throws

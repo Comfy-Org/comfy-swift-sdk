@@ -213,6 +213,16 @@ public struct RouterRequestHandle: Sendable {
     /// ``RouterModels/handle(_:requestId:)``, which makes no request and so has no key.
     public let idempotencyKey: String?
 
+    /// Router's cost quote for this run, as the submit response carried it.
+    ///
+    /// **`nil` means no quote is available, never "free".** A free run is quoted, with a
+    /// ``RouterCostEstimate/source`` of ``RouterCostEstimateSource/free``. It is `nil` when
+    /// estimates are off for the caller, when the submit was an idempotent replay, when the
+    /// quote could not be read, and on a handle rebuilt by ``RouterModels/handle(_:requestId:)``.
+    ///
+    /// A list-price estimate, not the final charge — see ``RouterCostEstimate``.
+    public let estimate: RouterCostEstimate?
+
     /// The already-validated, already-encoded model path. Held rather than re-parsed so a
     /// handle cannot address a different route than the submit that produced it.
     internal let path: RouterTransport.ModelPath
@@ -227,6 +237,7 @@ public struct RouterRequestHandle: Sendable {
         model: String,
         queuePosition: Int?,
         idempotencyKey: String?,
+        estimate: RouterCostEstimate?,
         path: RouterTransport.ModelPath,
         encodedRequestId: String,
         transport: RouterTransport
@@ -235,6 +246,7 @@ public struct RouterRequestHandle: Sendable {
         self.model = model
         self.queuePosition = queuePosition
         self.idempotencyKey = idempotencyKey
+        self.estimate = estimate
         self.path = path
         self.encodedRequestId = encodedRequestId
         self.transport = transport

@@ -423,7 +423,8 @@ public struct RouterModels: Sendable {
     ///     queueing a second run. Supply your own to make the submit itself replayable.
     ///   - timeout: Bound on this one enqueue call. Defaults to ``defaultRequestTimeout``, which
     ///     is deliberately short: this call does not wait for the model.
-    /// - Returns: A ``RouterRequestHandle`` for the queued request.
+    /// - Returns: A ``RouterRequestHandle`` for the queued request, carrying Router's cost quote
+    ///   as ``RouterRequestHandle/estimate`` when the server sent one.
     /// - Throws: ``ComfyError``, with the same pre-flight rejections `run` makes — a malformed
     ///   model ID, an uncarriable `idempotencyKey`, an out-of-range `timeout`, a bad
     ///   `routerBaseURL` — all thrown before anything is sent.
@@ -450,6 +451,7 @@ public struct RouterModels: Sendable {
             model: model,
             queuePosition: acknowledgement.queuePosition,
             idempotencyKey: key,
+            estimate: acknowledgement.estimate,
             path: path,
             encodedRequestId: acknowledgement.encodedRequestId,
             transport: transport
@@ -573,9 +575,10 @@ public struct RouterModels: Sendable {
     ///   - model: The canonical `{provider}/{model}` model ID the request was submitted against.
     ///   - requestId: The server's request id. Must be one printable path segment of at most 256
     ///     characters.
-    /// - Returns: A ``RouterRequestHandle``. Its ``RouterRequestHandle/idempotencyKey`` and
-    ///   ``RouterRequestHandle/queuePosition`` are `nil` — neither is knowable without the
-    ///   submit that produced them; ``RouterRequestHandle/status()`` reads the current position.
+    /// - Returns: A ``RouterRequestHandle``. Its ``RouterRequestHandle/idempotencyKey``,
+    ///   ``RouterRequestHandle/queuePosition`` and ``RouterRequestHandle/estimate`` are `nil` —
+    ///   none is knowable without the submit that produced them;
+    ///   ``RouterRequestHandle/status()`` reads the current position.
     /// - Throws: ``ComfyError/serverRejected(reason:)`` carrying
     ///   ``ServerRejectionReason/other(_:)`` — `"invalid_model_id"` for a malformed model ID,
     ///   `"invalid_request_id"` for a request id that is not one printable path segment.
@@ -588,6 +591,7 @@ public struct RouterModels: Sendable {
             model: model,
             queuePosition: nil,
             idempotencyKey: nil,
+            estimate: nil,
             path: path,
             encodedRequestId: encodedRequestId,
             transport: transport
