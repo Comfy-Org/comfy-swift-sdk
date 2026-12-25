@@ -80,7 +80,8 @@ struct RateLimitedTests {
     }
 
     @Test("a workflow 429 without a usable Retry-After is still a rate limit, with a nil delay",
-          arguments: [nil, "0", "-5", "soon", "inf", "nan", "Wed, 21 Oct 2026 07:28:00 GMT"] as [String?])
+          arguments: [nil, "0", "-5", "soon", "inf", "nan", "1e300", "9223372036854775807",
+                      "0x1p40", "1.5", "604801", "Wed, 21 Oct 2026 07:28:00 GMT"] as [String?])
     func workflow_429_without_usable_delay(header: String?) async throws {
         let error = try await workflowError(headers: header.map { ["Retry-After": $0] } ?? [:])
         let limit = try #require(error.rateLimit)
@@ -152,16 +153,22 @@ struct RateLimitedTests {
         }
     }
 
-    @Test("an unusable delay reads nil, never 0", arguments: [0, -1, .infinity, .nan] as [TimeInterval])
+    @Test("an unusable delay reads nil, never 0",
+          arguments: [0, -1, 0.5, 1.5, 604_801, 1e300, .infinity, -.infinity, .nan] as [TimeInterval])
     func unusable_delays(delay: TimeInterval) {
         #expect(RateLimited(retryAfter: delay).retryAfter == nil)
+    }
+
+    @Test("a whole-second delay up to a week is kept", arguments: [1, 120, 604_800] as [TimeInterval])
+    func usable_delays(delay: TimeInterval) {
+        #expect(RateLimited(retryAfter: delay).retryAfter == delay)
     }
 
     @Test("the description is safe to log")
     func description_is_bounded_and_single_line() {
         #expect("\(RateLimited(retryAfter: nil))" == "RateLimited(retryAfter: nil, requestId: nil)")
-        #expect("\(RateLimited(retryAfter: 1.5, requestId: "req-1"))"
-            == "RateLimited(retryAfter: 1.5s, requestId: req-1)")
+        #expect("\(RateLimited(retryAfter: 2, requestId: "req-1"))"
+            == "RateLimited(retryAfter: 2.0s, requestId: req-1)")
         let hostile = RateLimited(retryAfter: 1, requestId: "a\nb" + String(repeating: "x", count: 5_000))
         #expect(!"\(hostile)".contains("\n"))
         #expect(String(reflecting: hostile).utf8.count < 600)

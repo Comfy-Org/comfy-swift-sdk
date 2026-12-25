@@ -22,8 +22,9 @@ public struct RateLimited: Error, Sendable, Equatable {
     /// How long the server asked the caller to wait, in seconds, or `nil` when it sent no usable
     /// delta-seconds `Retry-After`.
     ///
-    /// Always positive and finite when present. An absent or unusable delay is never reported as
-    /// `0`, so `nil` means "no advice" and not "retry now": choose a backoff of your own.
+    /// Always a whole number of seconds from 1 to 604,800 (seven days) when present, on both
+    /// surfaces. An absent or unusable delay is never reported as `0`, so `nil` means "no advice"
+    /// and not "retry now": choose a backoff of your own.
     public let retryAfter: TimeInterval?
 
     /// The Router call's `X-Comfy-Request-Id`, the id to quote in a support request, or `nil`
@@ -31,9 +32,16 @@ public struct RateLimited: Error, Sendable, Equatable {
     /// ``ComfyError/rateLimited(retryAfter:)`` carries no request id.
     public let requestId: String?
 
-    /// Creates a value. A `retryAfter` that is zero, negative or not finite becomes `nil`.
+    /// Creates a value. A `retryAfter` that is not a whole number of seconds from 1 to 604,800
+    /// becomes `nil`.
     public init(retryAfter: TimeInterval?, requestId: String? = nil) {
-        self.retryAfter = retryAfter.flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
+        // The workflow surface parses `Retry-After` as a `Double` with no ceiling, so `1e300`
+        // reaches here and would trap a caller converting it to nanoseconds. `Int(exactly:)`
+        // answers `nil`, rather than trapping, for a fraction, an infinity, a NaN or a value too
+        // wide for `Int`.
+        self.retryAfter = retryAfter
+            .flatMap { Int(exactly: $0) }
+            .flatMap { RouterErrorMapping.ordinaryBackoffBounds.contains($0) ? TimeInterval($0) : nil }
         self.requestId = requestId
     }
 }

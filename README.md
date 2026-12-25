@@ -413,7 +413,7 @@ do {
 }
 ```
 
-`retryAfter` is `nil` when the server sent no usable delta-seconds `Retry-After`. It is never defaulted to `0`, so do not read `nil` as "retry now". Router sends `Retry-After` when you have spent your own request allowance, but when a model provider throttled the call it sends one only if the provider did, so handle `nil` there too. Router calls already wait out a `Retry-After` and re-send when it fits what is left of `timeout`, so a Router rate limit that carries one usually reaches you because the wait did not fit. `requestId` is always `nil` for the workflow surface.
+`retryAfter` is a whole number of seconds from 1 to 604,800 (seven days), or `nil` when the server sent no usable delta-seconds `Retry-After`. It is never defaulted to `0`, so do not read `nil` as "retry now". Router sends `Retry-After` when you have spent your own request allowance, but when a model provider throttled the call it sends one only if the provider did, so handle `nil` there too. Router calls already wait out a `Retry-After` and re-send when it fits what is left of `timeout`, so a Router rate limit that carries one usually reaches you because the wait did not fit. `requestId` is always `nil` for the workflow surface.
 
 Router's other `429` answers, `.concurrencyLimitExceeded` and `.queueBacklogFull`, are not rate limits and `rateLimit` is `nil` for them: they clear when your own calls finish. Branch on `RouterError.errorType` to handle those.
 

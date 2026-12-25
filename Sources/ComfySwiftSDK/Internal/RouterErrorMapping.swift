@@ -107,8 +107,8 @@ enum RouterErrorMapping {
     /// server-controlled and an unbounded one is not actionable: a caller converting it to
     /// nanoseconds traps, and one that does not convert simply never retries. Beyond a week
     /// the value is a server bug rather than advice, and `nil` leaves the caller on its own
-    /// schedule.
-    private static let ordinaryBackoffBounds = 1 ... 604_800
+    /// schedule. ``RateLimited`` applies the same window to the workflow surface's delay.
+    static let ordinaryBackoffBounds = 1 ... 604_800
 
     /// Upper bound, in Unicode scalars, on a stored `X-Comfy-Request-Id`. The contract
     /// declares a UUID, so a value this long is already a server bug or a hostile response;
