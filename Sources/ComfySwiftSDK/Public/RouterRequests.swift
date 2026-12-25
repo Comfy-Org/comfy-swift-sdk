@@ -89,7 +89,7 @@ public struct RouterRequestStatus: Sendable, Equatable {
     /// A short, sanitized reason a `COMPLETED` request failed, or `nil` when the status carried
     /// none — the same value, under the same rules, as ``RouterError/upstreamDetail``.
     ///
-    /// Only ever sent alongside an ``errorType`` of ``RouterErrorType/invalidInput`` or
+    /// The contract sends it only alongside an ``errorType`` of ``RouterErrorType/invalidInput`` or
     /// ``RouterErrorType/contentPolicyViolation``. A human-readable hint, not a machine-parsed
     /// value: branch on ``errorType``. A request from a zero-data-retention workspace loses it
     /// after its first collect.

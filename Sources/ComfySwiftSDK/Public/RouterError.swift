@@ -227,7 +227,8 @@ public enum RouterErrorType: Sendable, Equatable, Hashable {
 /// anything else as "refused, for a reason this SDK version does not name".
 public struct RouterRefusalCategory: RawRepresentable, Sendable, Hashable {
 
-    /// The wire value, exactly as sent apart from trimming and a length cap.
+    /// The wire value. Decoded from a response it is trimmed, bounded in length, and has control
+    /// and format characters replaced with `.`; otherwise it is exactly as sent.
     public let rawValue: String
 
     public init(rawValue: String) {
@@ -432,19 +433,23 @@ public struct RouterError: Error, Sendable {
 
     /// A short, sanitized reason for the refusal, or `nil` when the response carried none.
     ///
-    /// Router sends it only for ``RouterErrorType/invalidInput`` and
+    /// The contract has Router send it only for ``RouterErrorType/invalidInput`` and
     /// ``RouterErrorType/contentPolicyViolation``, when the partner provider's own `4xx` — or a
     /// `2xx` wrapping a rejected generation — gave a reason Router can repeat. A queued request
     /// may also carry Router's own one-sentence reason for refusing it before dispatch. Not
-    /// every provider's reason is read, so expect `nil` even for those two buckets.
+    /// every provider's reason is read, so expect `nil` even for those two buckets. The SDK keeps
+    /// whatever reason a response carries, so a value here does not itself imply either bucket.
     ///
     /// This is a human-readable hint, not a machine-parsed value: branch on ``errorType``.
     ///
     /// A queued request from a zero-data-retention workspace loses the reason after its first
-    /// collect; later reads report the same ``errorType`` with `nil` here.
+    /// collect; later reads report the same ``errorType`` with `nil` here. A failure that
+    /// ``RouterRequestHandle/result(timeout:)`` or `subscribe` throws from the status reading is
+    /// not itself a collect, so catching one does not mean Router has dropped the reason.
     ///
-    /// Decoded from a response it is trimmed, never blank, and bounded in length. Kept out of
-    /// ``description``, which only says whether it is present.
+    /// Decoded from a response it is trimmed, never blank, bounded in length, and has control
+    /// and format characters replaced with `.`. Kept out of ``description``, which only says
+    /// whether it is present.
     public let upstreamDetail: String?
 
     /// Why a content-policy refusal was raised, or `nil` when the response did not say.
@@ -521,7 +526,9 @@ public struct RouterError: Error, Sendable {
         // and a billing-relevant "not charged again" — with nothing to have replayed from.
         self.replayed = self.idempotencyKey != nil && replayed
         self.upstreamDetail = upstreamDetail
-        self.refusalCategory = refusalCategory
+        // Gated here for the same reason as `replayed`: the documented pairing holds however the
+        // error was built.
+        self.refusalCategory = self.errorType == .contentPolicyViolation ? refusalCategory : nil
     }
 }
 

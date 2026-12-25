@@ -375,7 +375,7 @@ The SDK composes every queue URL from the contract's own route templates. It doe
 
 Every terminal outcome reads `COMPLETED` on the status route — a provider failure, a content refusal, and a cancellation that took effect alike. What tells them apart is `error_type`. So:
 
-- `subscribe` and `handle.result()` **throw** it, as `ComfyError.router(RouterError)` with the matching `errorType`. These are the calls that *collect*, so a `200` from the result route is never handed back as success when the completion reported a failure.
+- `subscribe` and `handle.result()` **throw** it, as `ComfyError.router(RouterError)` with the matching `errorType`. These are the calls that *collect*, so a `200` from the result route is never handed back as success when the completion reported a failure. A failure the status reading already reported is thrown without fetching the result route, so for a zero-data-retention workspace that throw is not the first collect that makes Router drop `upstreamDetail`.
 - `handle.status()` and `handle.events()` **report** it: `errorType` carries the bucket on the observation. These are *views of the queue's progress* — reading a status is how you discover a failure, so failing the read would leave nowhere to discover it from. Same split as the Python and TypeScript SDKs. `events()` can still throw for things that are not the request's own outcome: a transport failure, an elapsed `timeout`, a cancelled task.
 
 `handle.cancel()` returns `.cancellationRequested` (`202`) or `.alreadyCompleted` (`409` or legacy `400`). If the request is already marked for dispatch, it throws `ComfyError.unknown` wrapping a `RouterRequestDetached` with the handle. Use `status()` to confirm the final outcome.

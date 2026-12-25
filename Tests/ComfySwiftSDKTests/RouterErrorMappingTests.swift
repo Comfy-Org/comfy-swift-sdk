@@ -531,7 +531,8 @@ struct RouterErrorMappingTests {
     }
 
     @Test func refusal_fields_are_capped() {
-        let long = String(repeating: "x", count: 5000)
+        // Two scalars per grapheme, so a cap counted in `Character`s would keep twice as many.
+        let long = String(repeating: "e\u{0301}", count: 5000)
         let error = Self.makeError(
             status: 400,
             headers: Self.policyHeaders,
@@ -546,6 +547,29 @@ struct RouterErrorMappingTests {
             Self.makeError(status: 400, body: #"{"upstream_detail":"\#(longest)"}"#)
                 .upstreamDetail == longest
         )
+    }
+
+    @Test func refusal_fields_replace_control_and_format_scalars() {
+        // CR/LF, U+2028, an ANSI escape and a bidi override, JSON-escaped in the body.
+        let hostile = #"a\r\nb\u2028c\u001b[31md\u202ee"#
+        let error = Self.makeError(
+            status: 400,
+            headers: Self.policyHeaders,
+            body: #"{"upstream_detail":"\#(hostile)","refusal_category":"\#(hostile)"}"#
+        )
+        #expect(error.upstreamDetail == "a..b.c.[31md.e")
+        #expect(error.refusalCategory?.rawValue == "a..b.c.[31md.e")
+    }
+
+    @Test func refusal_category_is_dropped_by_the_initializer_outside_content_policy() {
+        func category(_ errorType: RouterErrorType) -> RouterRefusalCategory? {
+            RouterError(
+                errorType: errorType, httpStatus: 400, detail: "d",
+                idempotencyKey: nil, refusalCategory: .copyright
+            ).refusalCategory
+        }
+        #expect(category(.invalidInput) == nil)
+        #expect(category(.contentPolicyViolation) == .copyright)
     }
 
     @Test func refusal_category_vocabulary_and_unknown_value() {

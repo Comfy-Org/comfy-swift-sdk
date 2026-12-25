@@ -243,7 +243,7 @@ enum RouterErrorMapping {
     private static let upstreamDetailMaxLength = 256
 
     /// Upper bound, in Unicode scalars, on a stored ``RouterRefusalCategory`` raw value, which is
-    /// retained verbatim when unrecognised.
+    /// kept when unrecognised.
     private static let refusalCategoryMaxLength = 128
 
     /// `value` truncated to ``detailMaxLength`` scalars.
@@ -331,7 +331,8 @@ enum RouterErrorMapping {
         )
     }
 
-    /// `raw` as a storable `upstream_detail`: trimmed, capped, and `nil` when blank.
+    /// `raw` as a storable `upstream_detail`: trimmed, capped, control and format scalars
+    /// replaced with `.`, and `nil` when blank.
     ///
     /// Shared with the queue's status read, which carries the same field on a `200`.
     static func upstreamDetail(_ raw: String?) -> String? {
@@ -351,7 +352,11 @@ enum RouterErrorMapping {
     private static func nonBlank(_ raw: String?, cappedTo maxLength: Int) -> String? {
         guard let trimmed = raw?.trimmingCharacters(in: .whitespacesAndNewlines),
               !trimmed.isEmpty else { return nil }
-        return capped(trimmed, to: maxLength)
+        // Sanitised at storage, as the request id is: callers show and log these directly.
+        let scalars = trimmed.unicodeScalars.prefix(maxLength).map { scalar in
+            unsafeInLogLine.contains(scalar) ? "." : scalar
+        }
+        return String(String.UnicodeScalarView(scalars))
     }
 
     /// The two success-path response headers, read with exactly the rules ``routerError(status:headers:body:idempotencyKey:)``
