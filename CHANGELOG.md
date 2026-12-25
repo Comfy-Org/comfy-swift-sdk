@@ -1,0 +1,20 @@
+# Changelog
+
+All notable changes to ComfySwiftSDK are documented here.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Versions 0.6.0 and
+earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comfy-swift-sdk/releases).
+
+## [Unreleased]
+
+### Added
+
+- `RateLimited` and `ComfyError.rateLimit`: one typed view of a `rate_limited` refusal, with
+  `retryAfter` and `requestId`, whether it came from the workflow surface
+  (`ComfyError.rateLimited`) or from Comfy Router (`ComfyError.router`). The errors the SDK throws
+  are unchanged.
+- `ComfyClientIdentity`: an optional argument on the client initializers, the OAuth code exchange,
+  and `ComfyAuth.signIn` / `restoreClient` that adds your app's name and version to the
+  `X-Comfy-Client` header.
+
+[Unreleased]: https://github.com/Comfy-Org/comfy-swift-sdk/compare/0.6.0...HEAD

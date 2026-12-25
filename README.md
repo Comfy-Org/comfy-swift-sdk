@@ -394,6 +394,29 @@ A budget that ran out while the *polls themselves* were failing is the one case 
 
 The Router contract is vendored at [`spec/router-openapi.yaml`](spec/router-openapi.yaml) and pinned by `Scripts/contract/check_router_contract.py`, separately from the ComfyUI contract the workflow surface uses.
 
+## Rate limits
+
+The workflow surface and Comfy Router report a rate limit as different errors: `ComfyError.rateLimited(retryAfter:)` and `ComfyError.router` with `errorType == .rateLimited`. `ComfyError.rateLimit` reads both as one `RateLimited` value, so a single `catch` handles either:
+
+```swift
+do {
+    let job = try await client.submit(request)
+    let result = try await client.models.run("bfl/flux-2-pro", input: ["prompt": "a cat"])
+} catch let error as ComfyError {
+    guard let limit = error.rateLimit else { throw error }
+    if let delay = limit.retryAfter {
+        print("rate limited, retry in \(delay)s")
+    } else {
+        print("rate limited, no delay advised")   // choose your own backoff
+    }
+    print("request id:", limit.requestId ?? "none")   // Router only
+}
+```
+
+`retryAfter` is `nil` when the server sent no usable delta-seconds `Retry-After`. It is never defaulted to `0`, so do not read `nil` as "retry now". Router's contract declares no `Retry-After` on a `429`, so expect `nil` there. `requestId` is always `nil` for the workflow surface.
+
+Router's other `429` answers, `.concurrencyLimitExceeded` and `.queueBacklogFull`, are not rate limits and `rateLimit` is `nil` for them: they clear when your own calls finish. Branch on `RouterError.errorType` to handle those.
+
 ## Status
 
 **Pre-1.0.** The SDK is battle-tested by the Comfy Go iOS app, builds clean, and ships with a full test
@@ -436,7 +459,8 @@ A Swift package cannot read its own version at runtime, so the version the SDK r
 that has to be bumped by hand:
 
 1. In a PR, set `ComfySDKInfo.version` in `Sources/ComfySwiftSDK/Internal/ComfySDKInfo.swift` and the
-   `from:` version under [Install](#install) to the new release, and merge it.
+   `from:` version under [Install](#install) to the new release, move the `[Unreleased]` entries in
+   [`CHANGELOG.md`](CHANGELOG.md) under a heading for that version, and merge it.
 2. On the merged commit, run `Scripts/release/check_sdk_version.sh <version>`. It must pass before you
    tag: consumers can resolve a tag as soon as it is pushed.
 3. Tag that commit `<version>` (no `v` prefix), push the tag, and publish the GitHub release.
