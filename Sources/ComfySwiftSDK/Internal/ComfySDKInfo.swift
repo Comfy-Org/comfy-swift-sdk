@@ -3,7 +3,7 @@ import Foundation
 enum ComfySDKInfo {
     /// The SDK release. A package cannot read its own version at runtime, so this must be bumped by
     /// hand before tagging; `Scripts/release/check_sdk_version.sh` fails when it differs from the tag.
-    static let version = "0.6.0"
+    static let version = "0.7.0"
 
     static let clientHeaderName = "X-Comfy-Client"
 

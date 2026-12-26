@@ -7,8 +7,21 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
 
 ## [Unreleased]
 
+## [0.7.0]
+
 ### Added
 
+- `client.models.list(cursor:limit:timeout:)`: reads the live Comfy Router model catalog. Iterate it
+  to walk every page, or call `page()` for one. Entries are `RouterCatalogModel` values.
+- `client.models.schema(_:etag:timeout:)`: reads one model's input and output schemas as a
+  `RouterSchemaResult`. Pass the `etag` you hold to learn that your copy is still current without
+  downloading it again.
+- `OAuthClientConfig.comfyIOSRouter` and `OAuthClientConfig.resource`: let OAuth sign-in request
+  Comfy Router access instead of Comfy Cloud. `resource` defaults to Comfy Cloud, as before. Sessions
+  that already exist keep the access they were issued with until the user signs in again.
+- `usageSource:`: an optional argument on the client initializers and `ComfyAuth.signIn` /
+  `restoreClient` that names the product surface calls come from, sent in the `Comfy-Usage-Source`
+  header. No header is sent by default.
 - `client.models.run(respondAsync: true)`: lets Router hand a long run to its queue instead of
   holding the connection (`Prefer: respond-async`). The SDK polls for the output and returns the
   same `RouterRunResult`, whose new `handedOff` says it did. `timeout:` still bounds the whole call;
@@ -41,6 +54,11 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
 
 ### Changed
 
+- When the server refuses a sign-in and says why on the callback, `ComfyAuth.signIn` throws
+  `ComfyError.authCodeRejected` instead of `ComfyError.authCancelled`. `access_denied` is still
+  `authCancelled`.
+- A token refresh the server refuses with `invalid_target` throws `ComfyError.authExpired`, so the
+  user is sent back to sign-in.
 - `client.models.run` follows a `202` queue handoff even without `respondAsync:`, instead of throwing:
   one that replays an earlier handoff under the same `Idempotency-Key`, or that carries
   `Preference-Applied: respond-async`. Such a call can overrun `timeout:` to read the queue once and
@@ -77,4 +95,5 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
   `RouterRequestDetached` (inside `ComfyError.unknown`) carrying it.
   Sign-ins are told apart by the `fam` claim in the access token; tokens without one behave as before.
 
-[Unreleased]: https://github.com/Comfy-Org/comfy-swift-sdk/compare/0.6.0...HEAD
+[Unreleased]: https://github.com/Comfy-Org/comfy-swift-sdk/compare/0.7.0...HEAD
+[0.7.0]: https://github.com/Comfy-Org/comfy-swift-sdk/compare/0.6.0...0.7.0
