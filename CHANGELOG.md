@@ -54,9 +54,10 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
 
 ### Changed
 
-- When the server refuses a sign-in and says why on the callback, `ComfyAuth.signIn` throws
-  `ComfyError.authCodeRejected` instead of `ComfyError.authCancelled`. `access_denied` is still
-  `authCancelled`.
+- When the server refuses a sign-in and says why on the callback, `ComfyAuth.signIn` and
+  `OAuthAuthorizationRequest.extractCode(fromCallback:)` throw `ComfyError.authCodeRejected` instead
+  of `ComfyError.authCancelled`. The callback must carry the request's `state`; without it, and for
+  `access_denied`, the error is still `authCancelled`.
 - A token refresh the server refuses with `invalid_target` throws `ComfyError.authExpired`, so the
   user is sent back to sign-in.
 - `client.models.run` follows a `202` queue handoff even without `respondAsync:`, instead of throwing:
