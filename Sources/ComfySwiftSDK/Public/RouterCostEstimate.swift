@@ -42,6 +42,23 @@ public enum RouterCostEstimateSource: Sendable, Equatable, Hashable {
     }
 }
 
+/// A non-blocking note about a request Router accepted, e.g. two settings that conflict.
+///
+/// It never means the request failed. The strings are safe to print or log, as
+/// ``RouterCostEstimate``'s are; ``message`` is cut at 512 UTF-8 bytes and the others at 256.
+public struct RouterWarning: Sendable, Equatable, Hashable {
+
+    /// A stable reason code, e.g. `setting_conflict`, `inputs_conflict` or `too_few_items`. An
+    /// open set: treat a code you do not recognise as a generic warning.
+    public let code: String
+
+    /// The request field the note is about, as a path such as `body.duration`.
+    public let field: String
+
+    /// A human-readable explanation. Do not parse it.
+    public let message: String
+}
+
 /// Router's quote for one queued run, priced before the run is dispatched.
 ///
 /// Read it from ``RouterRequestHandle/estimate``. It is a **list-price estimate, not the final
@@ -103,6 +120,14 @@ public struct RouterCostEstimate: Sendable, Equatable {
     /// `pricing_unavailable`. Set only for ``RouterCostEstimateSource/unknown(_:)``, and an open
     /// set: read a value you do not recognise as `not_quotable`.
     public let reason: String?
+
+    /// Notes about how the request's inputs combine, when the quote itself carries them.
+    ///
+    /// **Empty does not mean Router had none.** The contract puts them inside a quote only on
+    /// Router's estimate route, which this SDK does not call. A queued submit returns its
+    /// warnings beside the quote, and those are not read, so expect this to be empty on
+    /// ``RouterRequestHandle/estimate``.
+    public let warnings: [RouterWarning]
 }
 
 // MARK: - Parsing
@@ -186,19 +211,35 @@ extension RouterCostEstimate {
         self.model = model
         self.pricingAsOf = pricingAsOf
         self.reason = reason
+        self.warnings = Self.warnings(json["warnings"])
     }
 
-    /// Upper bound, in UTF-8 bytes, on each retained string. Above the 193 characters the
+    /// Upper bound on the warnings kept from one quote.
+    private static let warningsMaxCount = 32
+
+    /// The usable warnings, in order. A note missing any of its three required strings is
+    /// skipped on its own: a bad note must not cost the caller the quote.
+    private static func warnings(_ json: RouterJSON) -> [RouterWarning] {
+        (json.arrayValue ?? []).prefix(warningsMaxCount).compactMap { entry in
+            guard let code = text(entry["code"]),
+                  let field = text(entry["field"]),
+                  let message = text(entry["message"], to: LogSafeText.defaultByteBudget)
+            else { return nil }
+            return RouterWarning(code: code, field: field, message: message)
+        }
+    }
+
+    /// Default bound, in UTF-8 bytes, on each retained string. Above the 193 characters the
     /// contract allows a model ID, so no conforming value is cut.
     private static let textByteBudget = 256
 
     /// A string with something in it, made safe to log because callers print these directly.
     /// Blank and mistyped both read as absent.
-    private static func text(_ json: RouterJSON) -> String? {
+    private static func text(_ json: RouterJSON, to budget: Int = textByteBudget) -> String? {
         guard let value = json.stringValue,
               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         else { return nil }
-        return LogSafeText.bounded(value, to: textByteBudget)
+        return LogSafeText.bounded(value, to: budget)
     }
 
     /// The most digits `Decimal` always holds exactly. A longer figure is not a price, and

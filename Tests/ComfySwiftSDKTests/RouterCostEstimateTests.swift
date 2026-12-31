@@ -311,6 +311,54 @@ struct RouterCostEstimateTests {
         }
     }
 
+    // MARK: - Warnings
+
+    @Test("warnings are kept in order on any source, and absent or mistyped reads as none")
+    func warnings() async throws {
+        let notes = #"""
+        [{"code":"setting_conflict","field":"body.duration","message":"first"},
+         {"code":"a_new_code","field":"body.images","message":"second"}]
+        """#
+        for (source, extra) in [("exact", ["amount": "\"0.04\""]), ("unknown", [:])] {
+            var fields = extra
+            fields["warnings"] = notes
+            let quote = try #require(try await submitted(Self.quote(source, fields)))
+            #expect(quote.warnings == [
+                RouterWarning(code: "setting_conflict", field: "body.duration", message: "first"),
+                RouterWarning(code: "a_new_code", field: "body.images", message: "second")
+            ])
+        }
+        #expect(try await submitted(Self.quote("unknown"))?.warnings == [])
+        for value in ["null", "{}", "\"x\"", "7", "[]"] {
+            let quote = try await submitted(Self.quote("unknown", ["warnings": value]))
+            #expect(quote?.warnings == [], "\(value)")
+        }
+    }
+
+    @Test("a malformed warning is skipped on its own, and never costs the quote")
+    func malformedWarnings() async throws {
+        let notes = #"""
+        [null, 7, {}, {"code":"c","field":"f"}, {"code":"c","field":"f","message":7},
+         {"code":" ","field":"f","message":"m"}, {"code":"ok","field":"f","message":"m"}]
+        """#
+        let quote = try await submitted(Self.quote("exact", ["amount": "\"0.04\"", "warnings": notes]))
+        #expect(quote?.amount == "0.04")
+        #expect(quote?.warnings == [RouterWarning(code: "ok", field: "f", message: "m")])
+    }
+
+    @Test("warnings are bounded in number and length, and carry no line breaks")
+    func hostileWarnings() async throws {
+        let long = String(repeating: "x", count: 5_000)
+        let note = "{\"code\":\"\(long)\",\"field\":\"a\\nb\",\"message\":\"\(long)\"}"
+        let notes = "[" + Array(repeating: note, count: 100).joined(separator: ",") + "]"
+        let quote = try #require(try await submitted(Self.quote("unknown", ["warnings": notes])))
+        #expect(quote.warnings.count == 32)
+        let first = try #require(quote.warnings.first)
+        #expect(first.code.utf8.count <= 256 && first.code.hasPrefix("xxx"))
+        #expect(first.field == "a.b")
+        #expect(first.message.utf8.count <= 512 && first.message.utf8.count > 256)
+    }
+
     // MARK: - Other handles
 
     @Test("a handle rebuilt from its ids has no quote")
@@ -334,24 +382,41 @@ struct RouterCostEstimateTests {
 
     // MARK: - Contract
 
-    @Test("every property the spec declares on RouterCostEstimate is modelled, and no others")
-    func modelsEverySpecProperty() async throws {
+    /// The property names the vendored spec declares on one schema.
+    private static func declaredProperties(of schemaName: String) throws -> [String] {
         let spec = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
             .appendingPathComponent("spec/router-openapi.yaml")
         let lines = try String(contentsOf: spec, encoding: .utf8).components(separatedBy: "\n")
-        let schema = try #require(lines.firstIndex(of: "    RouterCostEstimate:"))
+        let schema = try #require(lines.firstIndex(of: "    \(schemaName):"))
         let body = lines[(schema + 1)...].prefix { $0.hasPrefix("      ") }
         let start = try #require(body.firstIndex(of: "      properties:"))
-        let declared = body[(start + 1)...].prefix { $0.hasPrefix("        ") }
+        return body[(start + 1)...].prefix { $0.hasPrefix("        ") }
             .filter { !$0.hasPrefix("         ") }
             .map { String($0.trimmingCharacters(in: .whitespaces).prefix { $0 != ":" }) }
+    }
 
-        let quote = try #require(try await submitted(Self.quote("unknown")))
-        let modelled = Mirror(reflecting: quote).children.compactMap(\.label).map { label in
+    /// The stored properties of `value`, spelled as the wire spells them.
+    private static func modelledProperties(of value: Any) -> [String] {
+        Mirror(reflecting: value).children.compactMap(\.label).map { label in
             label.reduce(into: "") { $0 += $1.isUppercase ? "_" + $1.lowercased() : String($1) }
         }
+    }
+
+    @Test("every property the spec declares on RouterCostEstimate is modelled, and no others")
+    func modelsEverySpecProperty() async throws {
+        let declared = try Self.declaredProperties(of: "RouterCostEstimate")
+        let quote = try #require(try await submitted(Self.quote("unknown")))
+        let modelled = Self.modelledProperties(of: quote)
         #expect(declared.count >= 5)
+        #expect(Set(declared) == Set(modelled))
+    }
+
+    @Test("every property the spec declares on RouterWarning is modelled, and no others")
+    func modelsEveryWarningProperty() throws {
+        let declared = try Self.declaredProperties(of: "RouterWarning")
+        let modelled = Self.modelledProperties(of: RouterWarning(code: "c", field: "f", message: "m"))
+        #expect(declared.count >= 3)
         #expect(Set(declared) == Set(modelled))
     }
 }

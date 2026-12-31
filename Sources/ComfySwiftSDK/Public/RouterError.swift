@@ -462,10 +462,9 @@ public struct RouterError: Error, Sendable {
 
     /// Why a content-policy refusal was raised, or `nil` when the response did not say.
     ///
-    /// Only ever set alongside ``RouterErrorType/contentPolicyViolation``, only on the
-    /// synchronous route (``RouterModels/run(_:input:idempotencyKey:timeout:)``), and only where
-    /// the deployment enables it — a queued request's failure does not carry it. Treat `nil` as
-    /// "not stated", never as "no particular reason".
+    /// Only ever set alongside ``RouterErrorType/contentPolicyViolation``, and only where the
+    /// deployment enables it. Both a direct run and a queued request's result read can carry it.
+    /// Treat `nil` as "not stated", never as "no particular reason".
     public let refusalCategory: RouterRefusalCategory?
 
     /// The usable form of a caller-supplied `Idempotency-Key`, or `nil` when there is none.
