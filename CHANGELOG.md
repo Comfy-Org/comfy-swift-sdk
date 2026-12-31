@@ -7,6 +7,8 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
 
 ## [Unreleased]
 
+## [0.8.0] - 2026-12-30
+
 ### Added
 
 - `RouterWarning` and `RouterCostEstimate.warnings`: the non-blocking input notes the Router contract
@@ -110,5 +112,6 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
   `RouterRequestDetached` (inside `ComfyError.unknown`) carrying it.
   Sign-ins are told apart by the `fam` claim in the access token; tokens without one behave as before.
 
-[Unreleased]: https://github.com/Comfy-Org/comfy-swift-sdk/compare/0.7.0...HEAD
+[Unreleased]: https://github.com/Comfy-Org/comfy-swift-sdk/compare/0.8.0...HEAD
+[0.8.0]: https://github.com/Comfy-Org/comfy-swift-sdk/compare/0.7.0...0.8.0
 [0.7.0]: https://github.com/Comfy-Org/comfy-swift-sdk/compare/0.6.0...0.7.0
