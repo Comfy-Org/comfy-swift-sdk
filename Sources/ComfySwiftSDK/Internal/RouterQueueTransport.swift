@@ -1100,7 +1100,7 @@ extension RouterTransport {
         }
     }
 
-    /// The error for a queue or discovery response whose envelope this SDK cannot read.
+    /// The error for a queue, discovery or estimate response whose envelope this SDK cannot read.
     ///
     /// The submit `201` and the status `200` are Comfy-shaped envelopes with required fields —
     /// unlike the result body, which is the provider's own document and is passed through
@@ -1113,15 +1113,15 @@ extension RouterTransport {
     }
 }
 
-/// A Comfy Router queue or discovery response that is not the envelope the contract declares.
+/// A Comfy Router queue, discovery or estimate response that is not the envelope the contract declares.
 ///
 /// Surfaced through ``ComfyError/unknown(underlying:)``, as a distinct type rather than a bare
 /// string so a caller can tell a malformed envelope apart from the transport failures that
 /// share that case.
 internal struct RouterInvalidResponseError: LocalizedError, Equatable {
 
-    /// Which route answered — `"submit"`, `"status"`, `"catalog"`, `"model"`, `"schema"`
-    /// or `"realtime"`.
+    /// Which route answered — `"submit"`, `"status"`, `"catalog"`, `"model"`, `"schema"`,
+    /// `"estimate"` or `"realtime"`.
     internal let route: String
 
     /// What was wrong with it, in SDK terms. Never response text: the body is

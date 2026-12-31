@@ -1008,6 +1008,20 @@ internal actor RouterTransport {
         return items
     }
 
+    /// The estimate route's only query item, the same `model_provider` ``runQuery(modelProvider:strictMode:fallbackProvider:)``
+    /// sends — omitted when `nil`, which prices the model's own default provider.
+    ///
+    /// The estimate route takes no `strict_mode` or `fallback_provider`: nothing is dispatched,
+    /// so there is no provider-translation toggle and no on-failure retry to control.
+    ///
+    /// - Throws: ``ComfyError/serverRejected(reason:)`` carrying
+    ///   ``ServerRejectionReason/other(_:)`` with ``invalidModelProviderReason``.
+    internal static func estimateQuery(modelProvider: String?) throws -> [URLQueryItem] {
+        try validateProviderValue(modelProvider, reason: invalidModelProviderReason)
+        guard let modelProvider else { return [] }
+        return [URLQueryItem(name: "model_provider", value: modelProvider)]
+    }
+
     /// Refuses a provider-valued query parameter that is empty or over the contract's maximum.
     ///
     /// `nil` passes: an omitted parameter is the documented default, not a value to validate.

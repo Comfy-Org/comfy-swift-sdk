@@ -59,11 +59,14 @@ public struct RouterWarning: Sendable, Equatable, Hashable {
     public let message: String
 }
 
-/// Router's quote for one queued run, priced before the run is dispatched.
+/// Router's quote for a model call, priced before it is dispatched.
 ///
-/// Read it from ``RouterRequestHandle/estimate``. It is a **list-price estimate, not the final
-/// charge**: it ignores any contract or customer-specific rate, and it is not a price lock. The
-/// settled charge in your workspace's usage and billing records is what you pay.
+/// Returned directly by ``RouterModels/estimate(_:input:modelProvider:timeout:)`` for a pre-run
+/// quote, and read from ``RouterRequestHandle/estimate`` for the quote a fresh queued submit
+/// sends alongside its acceptance — the two share this type so a quote reads the same either
+/// way. It is a **list-price estimate, not the final charge**: it ignores any contract or
+/// customer-specific rate, and it is not a price lock. The settled charge in your workspace's
+/// usage and billing records is what you pay.
 ///
 /// Branch on ``source`` before reading a figure. An absent ``amount`` never means "free"; only
 /// ``RouterCostEstimateSource/free`` does.
@@ -123,10 +126,10 @@ public struct RouterCostEstimate: Sendable, Equatable {
 
     /// Notes about how the request's inputs combine, when the quote itself carries them.
     ///
-    /// **Empty does not mean Router had none.** The contract puts them inside a quote only on
-    /// Router's estimate route, which this SDK does not call. A queued submit returns its
-    /// warnings beside the quote, and those are not read, so expect this to be empty on
-    /// ``RouterRequestHandle/estimate``.
+    /// **Empty does not mean Router had none.** The contract sets this array only on
+    /// ``RouterModels/estimate(_:input:modelProvider:timeout:)``'s own response. A queued submit
+    /// returns its warnings *beside* the quote rather than inside it, and those are not read, so
+    /// expect this to be empty on ``RouterRequestHandle/estimate``.
     public let warnings: [RouterWarning]
 }
 

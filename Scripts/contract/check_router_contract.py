@@ -33,6 +33,8 @@ hand-written tables — so the drift that matters is a spec edit that never reac
 4. **The three discovery routes vs ``spec/router-openapi.yaml``.** Path and method again, for the
    catalog list, the single-model entry and the per-model schema read. These never stand down:
    the vendored spec declares all three, so any one missing is drift.
+5. **The cost-estimate route vs ``spec/router-openapi.yaml``.** Path and method, and like the
+   discovery routes it never stands down.
 
 Mirrors the router half of the Python SDK's ``scripts/check_drift.py``.
 ``Tests/ComfySwiftSDKTests/RouterErrorMappingTests.swift`` asserts the Swift-side half of
@@ -41,10 +43,10 @@ contributor sees it, and this script is the job that fails a spec-only PR that n
 
 Exit codes:
   0  the tables and the spec agree
-  1  a bucket is missing, extra or misordered; a constant has drifted; a queue or discovery
-     operation is declared on a different path or method than the SDK binds; only some of the
-     four queue operations, or not all three discovery ones, are declared; or an input could
-     not be read
+  1  a bucket is missing, extra or misordered; a constant has drifted; a queue, discovery or
+     estimate operation is declared on a different path or method than the SDK binds; only some
+     of the four queue operations, not all three discovery ones, or no estimate one, are
+     declared; or an input could not be read
 """
 
 from __future__ import annotations
@@ -86,6 +88,11 @@ DISCOVERY_OPERATIONS = (
     ("listRouterModels", "get", "catalogPathTemplate"),
     ("getRouterModel", "get", "modelPathTemplate"),
     ("getRouterModelInputSchema", "get", "schemaPathTemplate"),
+)
+
+# The pre-run cost estimate route, in the same form.
+ESTIMATE_OPERATIONS = (
+    ("estimateRouterModelCost", "post", "estimatePathTemplate"),
 )
 
 # Every HTTP method an OpenAPI path item may carry an operation under. Searched exhaustively
@@ -402,20 +409,18 @@ def check_queue_routes(doc):
     return drifted
 
 
-def check_discovery_routes(doc):
-    """The SDK's three discovery route constants against the spec's. True on drift."""
-    declared = declared_routes(doc, DISCOVERY_OPERATIONS)
+def check_required_routes(doc, operations, kind, transport_file):
+    """Route constants whose operations the spec must declare in full. True on drift."""
+    declared = declared_routes(doc, operations)
     missing = [
-        operation for operation, _, _ in DISCOVERY_OPERATIONS if operation not in declared
+        operation for operation, _, _ in operations if operation not in declared
     ]
     if missing:
         fail(
-            f"{SPEC.relative_to(ROOT)} does not declare the discovery operations the SDK "
+            f"{SPEC.relative_to(ROOT)} does not declare the {kind} operations the SDK "
             f"binds — missing: {', '.join(missing)}."
         )
-    drifted = check_bound_routes(
-        DISCOVERY_OPERATIONS, declared, "discovery", "RouterCatalogTransport.swift"
-    )
+    drifted = check_bound_routes(operations, declared, kind, transport_file)
     return bool(missing) or drifted
 
 
@@ -534,7 +539,16 @@ def main():
         fail(str(exc))
         failed = True
     try:
-        failed |= check_discovery_routes(doc)
+        failed |= check_required_routes(
+            doc, DISCOVERY_OPERATIONS, "discovery", "RouterCatalogTransport.swift"
+        )
+    except ContractError as exc:
+        fail(str(exc))
+        failed = True
+    try:
+        failed |= check_required_routes(
+            doc, ESTIMATE_OPERATIONS, "estimate", "RouterEstimateTransport.swift"
+        )
     except ContractError as exc:
         fail(str(exc))
         failed = True

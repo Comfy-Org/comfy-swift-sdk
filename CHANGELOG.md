@@ -12,6 +12,14 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
 - `RouterWarning` and `RouterCostEstimate.warnings`: the non-blocking input notes the Router contract
   now allows inside a cost quote. Expect it to be empty on `RouterRequestHandle.estimate`: a queued
   submit returns its warnings beside the quote, and the SDK does not read those yet.
+- `client.models.estimate(_:input:modelProvider:timeout:)`: prices a Comfy Router model call
+  before running it, without running it — the same body `run` would send, to the model's
+  `/estimate` route instead of its own. Nothing is dispatched to a provider and nothing is
+  charged either way, and the route reserves no `Idempotency-Key`. Returns the same
+  `RouterCostEstimate` `RouterRequestHandle.estimate` carries, with `warnings` populated when
+  Router has non-blocking notes about the body — this route's response is the one place that
+  array is set. A list-price estimate, not the final charge, and not a price lock; an absent
+  `amount` never means "free".
 
 ## [0.7.0]
 
