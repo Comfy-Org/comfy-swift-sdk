@@ -364,6 +364,29 @@ Re-running with the same `input` produces byte-identical request bytes across ap
 
 **Errors.** Router failures arrive as `ComfyError.router(RouterError)` with a spec-declared `errorType` to branch on — `.invalidInput`, `.insufficientCredits`, `.modelNotFound`, `.notEnabled`, `.deadlineExceeded` and the rest — plus `detail`, `validationErrors` for a `422`, `requestId` to quote in a support request, and the `idempotencyKey` the call ran under. When Router sends them, `upstreamDetail` carries a short human-readable reason for an `.invalidInput` or `.contentPolicyViolation`, and `refusalCategory` names why a run, direct or queued, was refused on content-policy grounds (`.realPerson`, `.copyright`, …); both are often `nil`, so keep branching on `errorType`. A malformed model ID throws `ComfyError.serverRejected(reason: .other("invalid_model_id"))` *before* any request goes out. The catalog's IDs are exactly two segments: the `{provider}/{model}/{variant}` form that appears in the contract's prose is not addressable on this route, and is refused with its own identifier, `"invalid_model_id_variant_unsupported"`.
 
+## Comfy Router — pre-run cost estimate (`estimate`)
+
+Price a call before you make it, without making it:
+
+```swift
+let quote = try await client.models.estimate(
+    "bfl/flux-2-pro",
+    input: ["prompt": "a cat", "width": 1024]
+)
+switch quote.source {
+case .exact:     print("about $\(quote.amount ?? "?")")
+case .estimated: print("$\(quote.minAmount ?? "?") to $\(quote.maxAmount ?? "?")")
+case .free:      print("free")
+case .unknown:   print("no figure:", quote.reason ?? "not given")
+}
+```
+
+`estimate` sends the same body `run` would, to the model's `/estimate` route instead of its own: the body is validated against the model's input schema exactly as a default run validates it, and nothing is dispatched to a provider and nothing is charged either way — a `422` here reports the same `validationErrors` shape `run`'s does. **It is a list-price estimate, not the final charge, and not a price lock**: it ignores any contract or customer-specific rate, is priced at the rates in force when it was quoted rather than when a run actually settles, and the settled charge in your workspace's usage and billing records is what you pay. **Never read an absent `amount` as free** — only `source == .free` means that, and it says so by setting `amount` to `"0"` rather than by omitting it.
+
+It returns the same `RouterCostEstimate` that `handle.estimate` carries on a queued submit (see [*What will it cost?*](#submit--get-a-handle-back-immediately) above), so a quote reads the same either way. Unlike that one, `estimate`'s quote can carry `warnings` — non-blocking notes about how the body's inputs combine — because the contract sets that array only on this route's own response; expect it empty on `handle.estimate`.
+
+The estimate route reserves no `Idempotency-Key`: nothing is billed, so there is nothing to replay and no key to pass. It shares `run`'s credential, host and `ComfyError.router` errors; `.notEnabled` here can mean either that estimates are switched off for this deployment or that the model cannot run yet, and `detail` tells the two apart. `timeout:` defaults to `RouterModels.defaultRequestTimeout` (60 s).
+
 ## Comfy Router — model discovery (`list` / `schema`)
 
 Ask Router what it serves instead of shipping a model list in your app:

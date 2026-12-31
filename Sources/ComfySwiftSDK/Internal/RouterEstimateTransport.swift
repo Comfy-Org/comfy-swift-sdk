@@ -1,0 +1,49 @@
+import Foundation
+
+/// The transport behind ``RouterModels/estimate(_:input:modelProvider:timeout:)``.
+///
+/// `POST /v2/models/{provider}/{model}/estimate` prices a body the way Router would dispatch
+/// it, without dispatching it: nothing runs and nothing is charged. The contract reserves no
+/// `Idempotency-Key` on this route, so there is no key-replay discipline to carry — a re-send is
+/// safe because nothing it re-sends was ever billed. That makes this route a safe READ to retry
+/// rather than a run to collect, and it shares ``RouterTransport/perform(url:method:body:idempotencyKey:headers:authorization:bypassesCache:deadline:attempts:maximumAttempts:allowsReadBackoff:acceptsResponse:isSuccess:)``
+/// with `allowsReadBackoff: true` for exactly the reason the discovery reads do: a `429` or a
+/// `503` naming `Retry-After` can simply be asked again.
+extension RouterTransport {
+
+    /// `POST /v2/models/{provider}/{model}/estimate`.
+    internal func estimateModelCost(
+        path: ModelPath,
+        body: Data,
+        query: [URLQueryItem],
+        timeout: TimeInterval
+    ) async throws -> RouterCostEstimate {
+        let url = try Self.routeURL(
+            baseURL: baseURL,
+            template: RouterConstants.estimatePathTemplate,
+            path: path,
+            query: query
+        )
+        let deadline = ContinuousClock.now.advanced(by: .seconds(timeout))
+        let response = try await execute(deadline: deadline) { attempts in
+            try await self.perform(
+                url: url,
+                method: "POST",
+                body: body,
+                idempotencyKey: nil,
+                deadline: deadline,
+                attempts: attempts,
+                allowsReadBackoff: true,
+                isSuccess: { $0 == 200 }
+            )
+        }
+
+        // Never a fake zero: a `200` this SDK cannot read as a quote fails the way an
+        // unreadable envelope fails everywhere else in this file, rather than handing back an
+        // invented `RouterCostEstimate` that would read as a real, if boring, answer.
+        guard let estimate = RouterCostEstimate(json: Self.output(from: response.data)) else {
+            throw Self.invalidResponse(route: "estimate", detail: "not a readable cost estimate")
+        }
+        return estimate
+    }
+}

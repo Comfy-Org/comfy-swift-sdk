@@ -26,6 +26,10 @@ enum RouterConstants {
     /// The per-model schema document route (`getRouterModelInputSchema`). `GET`.
     static let schemaPathTemplate = "/v2/models/{provider}/{model}/openapi.json"
 
+    /// The pre-run cost estimate route (`estimateRouterModelCost`). `POST`, but reserves no
+    /// `Idempotency-Key` and dispatches nothing — see ``RouterModels/estimate(_:input:modelProvider:timeout:)``.
+    static let estimatePathTemplate = "/v2/models/{provider}/{model}/estimate"
+
     /// The queued-delivery submit route (`submitRouterModelRequest`). `POST`.
     static let submitPathTemplate = "/v2/models/{provider}/{model}/requests"
 

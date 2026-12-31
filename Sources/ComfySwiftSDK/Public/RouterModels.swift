@@ -447,6 +447,75 @@ public struct RouterModels: Sendable {
         return try await transport.modelSchema(path: path, etag: etag, timeout: timeout)
     }
 
+    /// Prices a Comfy Router model call before running it, without running it.
+    ///
+    /// One `POST` of the same body ``run(_:input:idempotencyKey:timeout:)`` would send, to the
+    /// model's `/estimate` route instead of its own: the body is validated against the model's
+    /// input schema exactly as a default run validates it, and nothing is dispatched to a
+    /// provider and nothing is charged either way.
+    ///
+    /// **This is a list-price estimate, not the final charge, and not a price lock.** It is
+    /// priced at Comfy's standard list price — or, for a model billed the cost its vendor
+    /// reports, from the vendor's own published price list — and ignores any contract or
+    /// customer-specific rate: a workspace with negotiated pricing is quoted the list price and
+    /// still charged its contract rate. It is priced at the rates in force at
+    /// ``RouterCostEstimate/pricingAsOf``, and a run is charged at the rates in force when it is
+    /// rated, which can differ. The settled charge in your workspace's usage and billing records
+    /// is what you pay.
+    ///
+    /// Branch on ``RouterCostEstimate/source`` before reading a figure: only ``RouterCostEstimateSource/exact``
+    /// and ``RouterCostEstimateSource/free`` carry ``RouterCostEstimate/amount``. **An absent
+    /// `amount` never means "free"** — only ``RouterCostEstimateSource/free`` does, and it reads
+    /// `amount` as `"0"` to say so explicitly.
+    ///
+    /// Reuses ``RouterCostEstimate``, the same type ``RouterRequestHandle/estimate`` carries, so
+    /// a cost quote reads the same whether it came from a pre-run estimate or from a queued
+    /// submit's acceptance. Unlike that one, this call's quote carries
+    /// ``RouterCostEstimate/warnings`` when Router has non-blocking notes about how the body's
+    /// inputs combine — the contract sets that array only on this route's own response.
+    ///
+    /// - Parameters:
+    ///   - model: The canonical model ID, exactly two `/`-separated segments — same rules as
+    ///     `run`.
+    ///   - input: The model's own native JSON input, identical to the body `run` would send.
+    ///     Must be JSON-serialisable.
+    ///   - modelProvider: An alternate provider to price this call on instead of the model's
+    ///     default, sent as the `model_provider` query parameter — same rules as `run`'s. `nil`
+    ///     (the default) prices the model's own default provider.
+    ///   - timeout: Bound on the whole call. Reserves no `Idempotency-Key`, dispatches nothing
+    ///     and charges nothing, so a `429` or a `503` naming `Retry-After` is retried exactly as
+    ///     a discovery read's is, within this budget. Defaults to ``defaultRequestTimeout``; must
+    ///     be between 1 second and 24 hours.
+    /// - Returns: The ``RouterCostEstimate`` quote.
+    /// - Throws: ``ComfyError``.
+    ///   - ``ComfyError/router(_:)`` for every Router refusal; branch on
+    ///     ``RouterError/errorType``. ``RouterErrorType/notEnabled`` means either estimates are
+    ///     switched off for this deployment or the model cannot run yet — read `detail` to tell
+    ///     the two apart. A body the model's schema rejects is
+    ///     ``RouterError/validationErrors`` on a `422`, the same shape `run` reports there.
+    ///   - ``ComfyError/serverRejected(reason:)`` before anything is sent for a malformed model
+    ///     ID, an out-of-range `timeout`, or an empty or over-long `modelProvider`.
+    ///   - ``ComfyError/unknown(underlying:)`` when `input` is not JSON-serialisable, or when the
+    ///     `200` body is not a quote this SDK can read.
+    ///   - The same credential (``ComfyError/authInvalid`` / ``ComfyError/authExpired``) and
+    ///     transport (``ComfyError/offline``, ``ComfyError/timeout``,
+    ///     ``ComfyError/network(underlying:)``, ``ComfyError/cancelled``) cases `run` throws.
+    public func estimate(
+        _ model: String,
+        input: [String: Any],
+        modelProvider: String? = nil,
+        timeout: TimeInterval = RouterModels.defaultRequestTimeout
+    ) async throws -> RouterCostEstimate {
+        let path = try RouterTransport.parseModelId(model)
+        try RouterTransport.validateTimeout(timeout)
+        let body = try RouterTransport.serializeInput(input)
+        let query = try RouterTransport.estimateQuery(modelProvider: modelProvider)
+
+        return try await transport.estimateModelCost(
+            path: path, body: body, query: query, timeout: timeout
+        )
+    }
+
     // MARK: - Queued delivery
 
     /// Submits a Comfy Router model run to the queue and returns immediately with a handle.
