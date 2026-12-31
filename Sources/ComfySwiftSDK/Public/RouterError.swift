@@ -7,10 +7,10 @@ import Foundation
 /// body — which is the only way to classify the `422`, whose FastAPI-shaped
 /// body carries no `error_type` field of its own.
 ///
-/// The set is closed at twenty-five values in the vendored contract
+/// The set is closed at twenty-six values in the vendored contract
 /// (`spec/router-openapi.yaml`, `components.schemas.RouterErrorType`), and
 /// ``known`` lists them in the spec's declaration order, which interleaves the
-/// ten request-tier and fifteen transport-tier buckets. The cases below are
+/// eleven request-tier and fifteen transport-tier buckets. The cases below are
 /// grouped by tier instead; only ``known`` carries the spec's order. The spec may add a bucket
 /// on its own release cycle, so a value this SDK version does not recognise
 /// decodes as ``unknown(_:)`` rather than failing — treat it like
@@ -62,10 +62,17 @@ public enum RouterErrorType: Sendable, Equatable, Hashable {
     /// *same* `Idempotency-Key` runs it again — otherwise retry with a new key.
     case noOutput
 
-    /// A queued submit asked for `persist_outputs` from a workspace with zero data retention
-    /// enabled, which can never use the option. Sent with `403`; nothing was queued or
-    /// charged. Submit again without `persist_outputs`.
+    /// A request asked for `persist_outputs` from a workspace with zero data retention
+    /// enabled, which can never use the option. Sent with `403`; nothing was run, queued or
+    /// charged. Send it again without `persist_outputs`.
     case persistOutputsForbidden
+
+    /// A synchronous run sent with `persist_outputs` succeeded, but saving its outputs into
+    /// the workspace did not finish. Returned only when the request is looked up, never on the
+    /// run's own response, which is a `200` with the model's output. The run is charged as
+    /// usual. Do not run it again to retry the save — that starts and charges a new generation;
+    /// download the output from the original response while its links last.
+    case persistOutputsSaveFailed
 
     // MARK: Transport tier
 
@@ -188,7 +195,8 @@ public enum RouterErrorType: Sendable, Equatable, Hashable {
         (.resultExpired, "result_expired"),
         (.byokCredentialRejected, "byok_credential_rejected"),
         (.noOutput, "no_output"),
-        (.persistOutputsForbidden, "persist_outputs_forbidden")
+        (.persistOutputsForbidden, "persist_outputs_forbidden"),
+        (.persistOutputsSaveFailed, "persist_outputs_save_failed")
     ]
     // router-error-types:end
 
