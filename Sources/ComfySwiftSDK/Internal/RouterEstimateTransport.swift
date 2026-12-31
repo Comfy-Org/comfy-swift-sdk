@@ -18,6 +18,7 @@ extension RouterTransport {
         query: [URLQueryItem],
         timeout: TimeInterval
     ) async throws -> RouterCostEstimate {
+        try Self.validateTimeout(timeout)
         let url = try Self.routeURL(
             baseURL: baseURL,
             template: RouterConstants.estimatePathTemplate,
@@ -44,6 +45,22 @@ extension RouterTransport {
         guard let estimate = RouterCostEstimate(json: Self.output(from: response.data)) else {
             throw Self.invalidResponse(route: "estimate", detail: "not a readable cost estimate")
         }
+        // The caller decides whether to make a billable run on this figure, so another model's
+        // quote must not read as this one's.
+        guard Self.quotes(estimate, path) else {
+            throw Self.invalidResponse(route: "estimate", detail: "a quote for another model")
+        }
         return estimate
+    }
+
+    /// Whether `estimate` names the model `path` addresses.
+    ///
+    /// Compared in the encoded form ``ModelPath`` holds. Case is ignored because
+    /// ``parseModelId(_:)`` leaves the charset to the server, and the quote carries the
+    /// canonical, lowercase ID.
+    private static func quotes(_ estimate: RouterCostEstimate, _ path: ModelPath) -> Bool {
+        guard case .success(let quoted) = checkedModelId(estimate.model) else { return false }
+        return quoted.provider.lowercased() == path.provider.lowercased()
+            && quoted.model.lowercased() == path.model.lowercased()
     }
 }

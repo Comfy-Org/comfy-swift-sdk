@@ -97,17 +97,21 @@ struct RouterEstimateTests {
     private static let modelId = "bfl/flux-2-pro"
     private static let expectedURL = "https://api.comfy.org/v2/models/bfl/flux-2-pro/estimate"
 
-    private func makeModels(credential: ComfyCredential = .apiKey(apiKey)) -> RouterModels {
+    private func makeTransport(credential: ComfyCredential = .apiKey(apiKey)) -> RouterTransport {
         let session = TestURLProtocol.makeStubSession()
         let transport = Transport(
             session: session,
             baseURL: URL(string: "https://cloud.comfy.org")!,
             credential: credential
         )
-        let baseURL = RouterModels.defaultBaseURL
-        return RouterModels(
-            baseURL: baseURL,
-            transport: RouterTransport(session: session, baseURL: baseURL, transport: transport)
+        return RouterTransport(
+            session: session, baseURL: RouterModels.defaultBaseURL, transport: transport
+        )
+    }
+
+    private func makeModels(credential: ComfyCredential = .apiKey(apiKey)) -> RouterModels {
+        RouterModels(
+            baseURL: RouterModels.defaultBaseURL, transport: makeTransport(credential: credential)
         )
     }
 
@@ -424,6 +428,51 @@ struct RouterEstimateTests {
         }
         #expect(Self.invalidResponseRoute(thrown) == "estimate")
         #expect(log.count == 1)
+    }
+
+    @Test("a quote for another model is an invalid response, never this call's price", arguments: [
+        "bfl/flux-2-max", "other/flux-2-pro", "flux-2-pro"
+    ])
+    func another_models_quote_is_invalid_response(quotedModel: String) async throws {
+        let log = RequestLog()
+        installStub(
+            [Stub(200, body: Self.quote("exact", ["amount": "\"0.04\"", "model": "\"\(quotedModel)\""]))],
+            log: log
+        )
+        defer { TestURLProtocol.uninstall() }
+
+        let thrown = await capture {
+            try await makeModels().estimate(Self.modelId, input: ["prompt": "a cat"])
+        }
+        #expect(Self.invalidResponseRoute(thrown) == "estimate")
+        #expect(log.count == 1)
+    }
+
+    @Test("a requested ID differing only in case still accepts the canonical quote")
+    func quote_model_match_ignores_case() async throws {
+        installStub([Stub(200, body: Self.quote("exact", ["amount": "\"0.04\""]))], log: RequestLog())
+        defer { TestURLProtocol.uninstall() }
+
+        let quote = try await makeModels().estimate("BFL/FLUX-2-Pro", input: ["prompt": "a cat"])
+        #expect(quote.model == Self.modelId)
+    }
+
+    @Test("the transport itself refuses a bad timeout rather than trapping on it", arguments: [
+        TimeInterval.nan, .infinity, .greatestFiniteMagnitude, 0
+    ])
+    func transport_validates_timeout(timeout: TimeInterval) async throws {
+        let log = RequestLog()
+        installStub([Stub(200, body: Self.quote("free", ["amount": "\"0\""]))], log: log)
+        defer { TestURLProtocol.uninstall() }
+
+        let path = try RouterTransport.parseModelId(Self.modelId)
+        let thrown = await capture {
+            try await makeTransport().estimateModelCost(
+                path: path, body: Data("{}".utf8), query: [], timeout: timeout
+            )
+        }
+        #expect(Self.rejectionIdentifier(thrown) == "invalid_timeout")
+        #expect(log.count == 0)
     }
 
     @Test("a malformed model ID is refused before anything is sent")

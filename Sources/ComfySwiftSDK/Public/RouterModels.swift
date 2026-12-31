@@ -496,7 +496,7 @@ public struct RouterModels: Sendable {
     ///   - ``ComfyError/serverRejected(reason:)`` before anything is sent for a malformed model
     ///     ID, an out-of-range `timeout`, or an empty or over-long `modelProvider`.
     ///   - ``ComfyError/unknown(underlying:)`` when `input` is not JSON-serialisable, or when the
-    ///     `200` body is not a quote this SDK can read.
+    ///     `200` body is not a quote this SDK can read, or quotes a different model.
     ///   - The same credential (``ComfyError/authInvalid`` / ``ComfyError/authExpired``) and
     ///     transport (``ComfyError/offline``, ``ComfyError/timeout``,
     ///     ``ComfyError/network(underlying:)``, ``ComfyError/cancelled``) cases `run` throws.
