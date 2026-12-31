@@ -7,6 +7,12 @@ earlier are described in the [GitHub Releases](https://github.com/Comfy-Org/comf
 
 ## [Unreleased]
 
+### Added
+
+- `RouterWarning` and `RouterCostEstimate.warnings`: the non-blocking input notes the Router contract
+  now allows inside a cost quote. Expect it to be empty on `RouterRequestHandle.estimate`: a queued
+  submit returns its warnings beside the quote, and the SDK does not read those yet.
+
 ## [0.7.0]
 
 ### Added
