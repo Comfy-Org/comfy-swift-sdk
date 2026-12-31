@@ -496,7 +496,8 @@ public struct RouterModels: Sendable {
     ///   - ``ComfyError/serverRejected(reason:)`` before anything is sent for a malformed model
     ///     ID, an out-of-range `timeout`, or an empty or over-long `modelProvider`.
     ///   - ``ComfyError/unknown(underlying:)`` when `input` is not JSON-serialisable, or when the
-    ///     `200` body is not a quote this SDK can read, or quotes a different model.
+    ///     `200` body is not a quote this SDK can read, or quotes a different model or a provider
+    ///     other than the one `modelProvider` named.
     ///   - The same credential (``ComfyError/authInvalid`` / ``ComfyError/authExpired``) and
     ///     transport (``ComfyError/offline``, ``ComfyError/timeout``,
     ///     ``ComfyError/network(underlying:)``, ``ComfyError/cancelled``) cases `run` throws.
@@ -509,10 +510,9 @@ public struct RouterModels: Sendable {
         let path = try RouterTransport.parseModelId(model)
         try RouterTransport.validateTimeout(timeout)
         let body = try RouterTransport.serializeInput(input)
-        let query = try RouterTransport.estimateQuery(modelProvider: modelProvider)
 
         return try await transport.estimateModelCost(
-            path: path, body: body, query: query, timeout: timeout
+            path: path, body: body, modelProvider: modelProvider, timeout: timeout
         )
     }
 

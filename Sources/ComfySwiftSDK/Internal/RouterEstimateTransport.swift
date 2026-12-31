@@ -15,10 +15,11 @@ extension RouterTransport {
     internal func estimateModelCost(
         path: ModelPath,
         body: Data,
-        query: [URLQueryItem],
+        modelProvider: String?,
         timeout: TimeInterval
     ) async throws -> RouterCostEstimate {
         try Self.validateTimeout(timeout)
+        let query = try Self.estimateQuery(modelProvider: modelProvider)
         let url = try Self.routeURL(
             baseURL: baseURL,
             template: RouterConstants.estimatePathTemplate,
@@ -45,10 +46,13 @@ extension RouterTransport {
         guard let estimate = RouterCostEstimate(json: Self.output(from: response.data)) else {
             throw Self.invalidResponse(route: "estimate", detail: "not a readable cost estimate")
         }
-        // The caller decides whether to make a billable run on this figure, so another model's
-        // quote must not read as this one's.
+        // The caller decides whether to make a billable run on this figure, so a quote for
+        // another model, or for another provider's rate, must not read as this one's.
         guard Self.quotes(estimate, path) else {
             throw Self.invalidResponse(route: "estimate", detail: "a quote for another model")
+        }
+        guard Self.quotes(estimate, modelProvider: modelProvider) else {
+            throw Self.invalidResponse(route: "estimate", detail: "a quote for another provider")
         }
         return estimate
     }
@@ -62,5 +66,19 @@ extension RouterTransport {
         guard case .success(let quoted) = checkedModelId(estimate.model) else { return false }
         return quoted.provider.lowercased() == path.provider.lowercased()
             && quoted.model.lowercased() == path.model.lowercased()
+    }
+
+    /// The `model_provider` values the contract accepts without naming a provider: each asks for
+    /// the model's own one, so there is no specific provider to hold the quote to.
+    private static let ownProviderAliases: Set<String> = ["default", "comfy", "comfyui"]
+
+    /// Whether `estimate` is priced on the provider the caller named, when they named one.
+    ///
+    /// With no `modelProvider`, or one of ``ownProviderAliases``, any provider passes: the
+    /// contract lets such a quote name `comfy` rather than a specific provider.
+    private static func quotes(_ estimate: RouterCostEstimate, modelProvider: String?) -> Bool {
+        guard let requested = modelProvider?.lowercased(),
+              !ownProviderAliases.contains(requested) else { return true }
+        return estimate.provider.lowercased() == requested
     }
 }

@@ -196,7 +196,10 @@ struct RouterEstimateTests {
     @Test("model_provider is sent as a query param only when set, and escaped")
     func model_provider_query() async throws {
         let log = RequestLog()
-        installStub([Stub(200, body: Self.quote("unknown", ["reason": "\"not_quotable\""]))], log: log)
+        installStub([
+            Stub(200, body: Self.quote("unknown", ["reason": "\"not_quotable\""])),
+            Stub(200, body: Self.quote("unknown", ["reason": "\"not_quotable\"", "provider": "\"fal\""]))
+        ], log: log)
         defer { TestURLProtocol.uninstall() }
 
         _ = try await makeModels().estimate(Self.modelId, input: ["prompt": "a cat"])
@@ -457,6 +460,56 @@ struct RouterEstimateTests {
         #expect(quote.model == Self.modelId)
     }
 
+    @Test("a quote for another provider than the one named is an invalid response", arguments: ["bfl", "comfy"])
+    func another_providers_quote_is_invalid_response(quotedProvider: String) async throws {
+        let log = RequestLog()
+        installStub(
+            [Stub(200, body: Self.quote("exact", ["amount": "\"0.04\"", "provider": "\"\(quotedProvider)\""]))],
+            log: log
+        )
+        defer { TestURLProtocol.uninstall() }
+
+        let thrown = await capture {
+            try await makeModels().estimate(Self.modelId, input: ["prompt": "a cat"], modelProvider: "fal")
+        }
+        #expect(Self.invalidResponseRoute(thrown) == "estimate")
+        #expect(log.count == 1)
+    }
+
+    @Test("the named provider's quote is accepted, whatever its case")
+    func quote_provider_match_ignores_case() async throws {
+        installStub(
+            [Stub(200, body: Self.quote("exact", ["amount": "\"0.04\"", "provider": "\"fal\""]))],
+            log: RequestLog()
+        )
+        defer { TestURLProtocol.uninstall() }
+
+        let quote = try await makeModels().estimate(
+            Self.modelId, input: ["prompt": "a cat"], modelProvider: "FAL"
+        )
+        #expect(quote.provider == "fal")
+    }
+
+    @Test("a call that names no specific provider accepts whichever one is quoted", arguments: [
+        nil, "default", "comfy", "comfyui"
+    ] as [String?])
+    func unnamed_provider_accepts_any_quote(modelProvider: String?) async throws {
+        let log = RequestLog()
+        installStub([
+            Stub(200, body: Self.quote("exact", ["amount": "\"0.04\""])),
+            Stub(200, body: Self.quote("exact", ["amount": "\"0.04\"", "provider": "\"comfy\""]))
+        ], log: log)
+        defer { TestURLProtocol.uninstall() }
+
+        for expected in ["bfl", "comfy"] {
+            let quote = try await makeModels().estimate(
+                Self.modelId, input: ["prompt": "a cat"], modelProvider: modelProvider
+            )
+            #expect(quote.provider == expected)
+        }
+        #expect(log.count == 2)
+    }
+
     @Test("the transport itself refuses a bad timeout rather than trapping on it", arguments: [
         TimeInterval.nan, .infinity, .greatestFiniteMagnitude, 0
     ])
@@ -468,7 +521,7 @@ struct RouterEstimateTests {
         let path = try RouterTransport.parseModelId(Self.modelId)
         let thrown = await capture {
             try await makeTransport().estimateModelCost(
-                path: path, body: Data("{}".utf8), query: [], timeout: timeout
+                path: path, body: Data("{}".utf8), modelProvider: nil, timeout: timeout
             )
         }
         #expect(Self.rejectionIdentifier(thrown) == "invalid_timeout")
